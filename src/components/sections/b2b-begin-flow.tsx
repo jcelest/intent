@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 import { formatCurrency } from "@/lib/utils";
 import {
   calculateCommercialPartnershipsOrder,
+  ordinal,
+  type CheckoutB2BTierId,
   type B2BCustomerDetails,
 } from "@/lib/b2b-offer";
 
@@ -22,7 +24,7 @@ export function B2BBeginFlow({
     trade?: string;
     serviceArea?: string;
     scopeLimits?: string;
-    targetAccounts?: number;
+    tierId: CheckoutB2BTierId;
   };
   stripeReady: boolean;
 }) {
@@ -34,13 +36,13 @@ export function B2BBeginFlow({
     trade: initialValues.trade,
     serviceArea: initialValues.serviceArea,
     scopeLimits: initialValues.scopeLimits,
-    targetAccounts: initialValues.targetAccounts ?? 3,
+    tierId: initialValues.tierId,
   });
   const [loading, setLoading] = useState(false);
 
   const order = useMemo(
-    () => calculateCommercialPartnershipsOrder(details.targetAccounts || 3),
-    [details.targetAccounts]
+    () => calculateCommercialPartnershipsOrder(details.tierId || "tier-1"),
+    [details.tierId]
   );
 
   function setField<K extends keyof B2BCustomerDetails>(
@@ -148,8 +150,10 @@ export function B2BBeginFlow({
         <p className="mt-1 text-xs text-muted">One-time start payment before outreach begins</p>
 
         <div className="mt-5 space-y-3">
-          <Line label="Campaign Package" amount="Commercial Partnerships" />
+          <Line label="Campaign Package" amount={order.tierName} />
           <Line label="Target Outcome" amount={`${order.targetAccountCount} commercial accounts`} />
+          {order.includesContractOpportunities ? <Line label="Additional Scope" amount="Contract opportunities" /> : null}
+          {order.includesPreventativeMaintenanceOpportunities ? <Line label="Maintenance Scope" amount="Preventative maintenance opportunities" /> : null}
           <Line label="Total Campaign Fee" amount={formatCurrency(order.totalPriceCents)} />
           <Line label="Due Today (Start Payment)" amount={formatCurrency(order.dueTodayCents)} />
           <Line label="Completion Payment (Milestone)" amount={formatCurrency(order.completionFeeCents)} />
@@ -157,19 +161,25 @@ export function B2BBeginFlow({
 
         <div className="mt-6 border-t border-white/10 pt-5 text-sm leading-relaxed text-foreground/75 space-y-3">
           <p>
-            <strong className="text-foreground">Payment Structure:</strong> $2,000 start payment due today. Remaining $2,000 completion payment due only when the 3rd target account reaches Onboarded status. Handled outside this flow with no automatic recurring charges.
+            <strong className="text-foreground">Payment Structure:</strong> {formatCurrency(order.dueTodayCents)} start payment due today through Stripe. The remaining {formatCurrency(order.completionFeeCents)} is due through a separate Stripe payment request or invoice when the {ordinal(order.completionJobCount)} qualifying job is dispatched in writing. It is not an automatic recurring charge.
           </p>
           <p>
             <strong className="text-foreground">Onboarded Definition:</strong> An account counts as Onboarded when its vendor packet is approved in writing, COI, W-9, and license are accepted, a named dispatch contact is confirmed, and the work-order route is known.
           </p>
           <p>
-            <strong className="text-foreground">30-Day Trajectory Guarantee:</strong> Full $2,000 start payment is refunded if by Day 30 the client does not have at least 1 account Onboarded plus 1 more in active onboarding, or 2 accounts Onboarded.
+            <strong className="text-foreground">Job Definition:</strong> A job counts when a delivered account dispatches it in writing. Jobs count in total across all delivered accounts, whether the client runs the job, is too busy, prices too high, or misses the call.
           </p>
           <p>
-            <strong className="text-foreground">Day 1 Rule:</strong> Day 1 of the 30 days begins only when the start payment has cleared and client provides COI, W-9, license, and rate sheet.
+            <strong className="text-foreground">30-Day Trajectory Guarantee:</strong> The full {formatCurrency(order.dueTodayCents)} start payment is refunded if by Day 30 the client does not have at least 1 account Onboarded plus 1 more In Active Onboarding, or 2 accounts Onboarded.
+          </p>
+          <p>
+            <strong className="text-foreground">Day 1 Rule:</strong> Day 1 is the first business day after the start payment clears and the client provides COI, W-9, license, and rate sheet. Client-caused delays extend the period day for day.
           </p>
           <p>
             <strong className="text-foreground">Weekly Updates:</strong> Provider will send Client a written update each Friday during the campaign listing decision makers reached, packets submitted, and accounts Onboarded.
+          </p>
+          <p>
+            <strong className="text-foreground">Guarantee Scope:</strong> A job is a payment trigger, not a guaranteed outcome by a specific date. The guarantee applies only to the 30-day onboarding trajectory.
           </p>
         </div>
       </aside>

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { commercialPartnershipsAgreementHtml } from "@/lib/b2b-agreement";
 import {
   calculateCommercialPartnershipsOrder,
+  ordinal,
   type B2BCustomerDetails,
   type B2BOrderSnapshot,
 } from "@/lib/b2b-offer";
@@ -41,7 +42,7 @@ export function B2BClickwrapAgreement() {
   }, []);
 
   const order = useMemo(
-    () => calculateCommercialPartnershipsOrder(payload?.details?.targetAccounts || 3),
+    () => calculateCommercialPartnershipsOrder(payload?.details?.tierId || "tier-1"),
     [payload]
   );
   const html = useMemo(
@@ -95,16 +96,16 @@ export function B2BClickwrapAgreement() {
         <h3 className="text-lg font-semibold text-foreground">Agreement Summary</h3>
         <div className="grid gap-4 text-foreground/80 sm:grid-cols-2">
           <Summary label="Client" value={`${payload.details.company} (${payload.details.name})`} />
-          <Summary label="Campaign" value={`${order.packageName} (${order.targetAccountCount} Target Accounts)`} />
+          <Summary label="Campaign" value={`${order.tierName} (${order.targetAccountCount} commercial accounts${order.includesContractOpportunities ? " plus contract opportunities" : ""}${order.includesPreventativeMaintenanceOpportunities ? " plus preventative maintenance opportunities" : ""})`} />
           <Summary label="Start payment due today" value={formatCurrency(order.dueTodayCents)} />
           <Summary
             label="Completion payment"
-            value={`${formatCurrency(order.completionFeeCents)} (due only when 3rd account reaches Onboarded status)`}
+            value={`${formatCurrency(order.completionFeeCents)} (due through a separate Stripe payment request or invoice when the ${ordinal(order.completionJobCount)} qualifying job is dispatched in writing)`}
           />
           <Summary label="Total Campaign Fee" value={formatCurrency(order.totalPriceCents)} />
           <Summary
             label="Guarantee"
-            value="30-Day Trajectory Guarantee (full $2,000 refunded if criteria not met)"
+            value={`30-Day Trajectory Guarantee (full ${formatCurrency(order.dueTodayCents)} start payment refunded if criteria are not met)`}
           />
         </div>
       </div>
@@ -133,7 +134,7 @@ export function B2BClickwrapAgreement() {
             {agreed ? <span className="text-sm font-bold text-oled">✓</span> : null}
           </span>
           <span className="font-medium leading-relaxed text-foreground/90">
-            I have read and agree to this Commercial Partnerships Service Agreement, including the 30-Day Trajectory Guarantee and the $2,000 start payment due today.
+            I have read and agree to this Commercial Partnerships Service Agreement, including the 30-Day Trajectory Guarantee and the {formatCurrency(order.dueTodayCents)} start payment due today.
           </span>
         </button>
 

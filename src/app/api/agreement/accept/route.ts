@@ -11,6 +11,7 @@ import { commercialPartnershipsAgreementHtml } from "@/lib/b2b-agreement";
 import {
   calculateCommercialPartnershipsOrder,
   B2B_CURRENCY,
+  isCheckoutB2BTierId,
   type B2BCustomerDetails,
 } from "@/lib/b2b-offer";
 import { getStripe } from "@/lib/stripe";
@@ -65,7 +66,7 @@ function parseB2BDetails(value: unknown): B2BCustomerDetails {
     trade: raw.trade ? clean(raw.trade) : undefined,
     serviceArea: raw.serviceArea ? clean(raw.serviceArea) : undefined,
     scopeLimits: raw.scopeLimits ? clean(raw.scopeLimits) : undefined,
-    targetAccounts: typeof raw.targetAccounts === "number" ? raw.targetAccounts : undefined,
+    tierId: isCheckoutB2BTierId(raw.tierId) ? raw.tierId : undefined,
   };
 }
 
@@ -105,7 +106,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: validationError }, { status: 400 });
     }
 
-    const order = calculateCommercialPartnershipsOrder(details.targetAccounts || 3);
+    if (!details.tierId) {
+      return NextResponse.json({ error: "Select a checkout-ready Intent B2B tier." }, { status: 400 });
+    }
+
+    const order = calculateCommercialPartnershipsOrder(details.tierId);
     const html = commercialPartnershipsAgreementHtml({ details, order });
     const agreementHash = crypto.createHash("sha256").update(html).digest("hex");
     const acceptanceId = crypto.randomUUID();
@@ -123,6 +128,7 @@ export async function POST(request: Request) {
             acceptanceId,
             companyName: details.company,
             product: "commercial_partnerships",
+            tierId: order.tierId,
             agreementVersion: order.agreementVersion,
             offerVersion: order.offerVersion,
           },
@@ -146,9 +152,14 @@ export async function POST(request: Request) {
         package_id: "commercial-partnerships",
         addons: JSON.stringify({
           targetAccounts: order.targetAccountCount,
+          tierId: order.tierId,
+          completionJobCount: order.completionJobCount,
           totalPriceCents: order.totalPriceCents,
           dueTodayCents: order.dueTodayCents,
           completionFeeCents: order.completionFeeCents,
+          includesContractOpportunities: order.includesContractOpportunities,
+          includesPreventativeMaintenanceOpportunities:
+            order.includesPreventativeMaintenanceOpportunities,
         }),
         order_snapshot: JSON.stringify(order),
         customer_details: JSON.stringify(details),
@@ -174,6 +185,9 @@ export async function POST(request: Request) {
           flow: "commercial-partnerships",
           agreementAccepted: true,
           payment: "pending",
+          startPayment: "pending_stripe_confirmation",
+          completionPayment: "pending_job_milestone",
+          completionJobCount: order.completionJobCount,
           onboardingPacketReview: "queued",
           outreachLaunch: "queued",
         }),

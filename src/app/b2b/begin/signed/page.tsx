@@ -20,7 +20,7 @@ export default function B2BBeginSignedPage() {
           stage="done"
           kicker="Order submitted"
           title="We have your partnership order."
-          body="Your $2,000 start payment is being securely confirmed. We will review your onboarding packet and documents (COI, W-9, license, and rate sheet) to prepare your outreach launch. The remaining $2,000 completion payment is due only when the 3rd target account reaches Onboarded status."
+          body="Your start payment is being securely confirmed. We will review your onboarding packet and documents (COI, W-9, license, and rate sheet) to prepare your outreach launch. Any completion payment is due only when the qualifying-job trigger in your accepted agreement is met."
         >
           <div className="flex flex-col items-center gap-8">
             <B2BProgress />

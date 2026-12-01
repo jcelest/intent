@@ -18,7 +18,7 @@ export default function B2BBeginPayPage() {
           stage="sign"
           kicker="Agreement Accepted"
           title="Almost done."
-          body="Complete the $2,000 start payment to initiate your Commercial Partnerships campaign."
+          body="Complete the start payment shown in your accepted Intent B2B agreement to initiate your Commercial Partnerships campaign."
         >
           <B2BContractPay />
         </BeginOutcome>

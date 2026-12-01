@@ -2,21 +2,32 @@ import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { getStripe } from "@/lib/stripe";
 import type { LeadNetOrderSnapshot } from "@/lib/leadnet-offer";
+import type { B2BOrderSnapshot } from "@/lib/b2b-offer";
 import * as db from "@/lib/db";
 import type Stripe from "stripe";
 
 export const runtime = "nodejs";
 
-function parseSnapshot(value: unknown): LeadNetOrderSnapshot | null {
+type StoredOrderSnapshot = LeadNetOrderSnapshot | B2BOrderSnapshot;
+
+function parseSnapshot(value: unknown): StoredOrderSnapshot | null {
   if (!value) return null;
   if (typeof value === "string") {
     try {
-      return JSON.parse(value) as LeadNetOrderSnapshot;
+      return JSON.parse(value) as StoredOrderSnapshot;
     } catch {
       return null;
     }
   }
-  return value as LeadNetOrderSnapshot;
+  return value as StoredOrderSnapshot;
+}
+
+function isB2BOrder(order: StoredOrderSnapshot): order is B2BOrderSnapshot {
+  return "product" in order && order.product === "commercial-partnerships";
+}
+
+function isLeadNetOrder(order: StoredOrderSnapshot): order is LeadNetOrderSnapshot {
+  return "selection" in order;
 }
 
 async function resolveAcceptanceId(
@@ -59,10 +70,11 @@ async function resolveAcceptanceId(
 async function saveReusablePaymentMethodIfNeeded(
   stripe: Stripe,
   agreement: Record<string, unknown>,
-  order: LeadNetOrderSnapshot | null,
+  order: StoredOrderSnapshot | null,
   paymentMethod: unknown
 ) {
-  if (!order?.selection.leadNetSelected && !order?.selection.careSelected) return;
+  if (!order || !isLeadNetOrder(order)) return;
+  if (!order.selection.leadNetSelected && !order.selection.careSelected) return;
   if (typeof paymentMethod !== "string") return;
   if (typeof agreement.stripe_customer_id !== "string") return;
   await stripe.customers.update(agreement.stripe_customer_id, {
@@ -111,6 +123,7 @@ export async function POST(request: Request) {
                 ?.subscription_details?.subscription;
 
         if (
+          !isLeadNetOrder(order) ||
           order.selection.paymentMode !== "monthly" ||
           !subscriptionId ||
           subscriptionId !== agreement.stripe_subscription_id ||
@@ -166,10 +179,23 @@ export async function POST(request: Request) {
       }
       case "payment_intent.succeeded": {
         if (!acceptanceId || !agreement || !order) break;
-        if (order.selection.paymentMode === "monthly") break;
+        if (isLeadNetOrder(order) && order.selection.paymentMode === "monthly") break;
         if (obj.customer !== agreement.stripe_customer_id) {
           await db.markEventFailed(event.id);
           return NextResponse.json({ error: "Validation failed" }, { status: 400 });
+        }
+        if (isB2BOrder(order)) {
+          const receivedAmount =
+            typeof obj.amount_received === "number" ? obj.amount_received : obj.amount;
+          const metadata = obj.metadata as { paymentPurpose?: string } | undefined;
+          if (
+            receivedAmount !== order.dueTodayCents ||
+            obj.currency !== order.currency ||
+            (metadata?.paymentPurpose && metadata.paymentPurpose !== "start_payment")
+          ) {
+            await db.markEventFailed(event.id);
+            return NextResponse.json({ error: "Validation failed" }, { status: 400 });
+          }
         }
         await saveReusablePaymentMethodIfNeeded(stripe, agreement, order, obj.payment_method);
         await db.sql`
@@ -178,12 +204,25 @@ export async function POST(request: Request) {
               initial_payment_paid_at = ${new Date(event.created * 1000)},
               payment_completed_at = CURRENT_TIMESTAMP,
               onboarding_status = 'payment_confirmed',
-              service_states = jsonb_set(
-                COALESCE(service_states, '{}'::jsonb),
-                '{payment}',
-                '"paid"'::jsonb,
-                true
-              ),
+              service_states = CASE
+                WHEN ${(isB2BOrder(order))} THEN jsonb_set(
+                  jsonb_set(
+                    COALESCE(service_states, '{}'::jsonb),
+                    '{payment}',
+                    '"start_payment_paid"'::jsonb,
+                    true
+                  ),
+                  '{startPayment}',
+                  '"paid"'::jsonb,
+                  true
+                )
+                ELSE jsonb_set(
+                  COALESCE(service_states, '{}'::jsonb),
+                  '{payment}',
+                  '"paid"'::jsonb,
+                  true
+                )
+              END,
               updated_at = CURRENT_TIMESTAMP
           WHERE acceptance_id = ${acceptanceId}
         `;

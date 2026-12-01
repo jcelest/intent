@@ -9,6 +9,12 @@ import {
 } from "@stripe/react-stripe-js";
 import { loadStripe } from "@stripe/stripe-js";
 import { Button } from "@/components/ui/button";
+import {
+  calculateCommercialPartnershipsOrder,
+  ordinal,
+  type B2BOrderSnapshot,
+} from "@/lib/b2b-offer";
+import { formatCurrency } from "@/lib/utils";
 
 const publishableKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY ?? "";
 const stripePromise = publishableKey ? loadStripe(publishableKey) : null;
@@ -42,6 +48,7 @@ export function B2BContractPay() {
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [returnUrl, setReturnUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [order, setOrder] = useState<B2BOrderSnapshot | null>(null);
 
   useEffect(() => {
     const raw = sessionStorage.getItem("intent-b2b-begin") || sessionStorage.getItem("intent-begin");
@@ -54,6 +61,8 @@ export function B2BContractPay() {
       setError("The agreement must be accepted before payment.");
       return;
     }
+    const selectedOrder = calculateCommercialPartnershipsOrder(details.details?.tierId || "tier-1");
+    setOrder(selectedOrder);
 
     fetch("/api/stripe/intent", {
       method: "POST",
@@ -83,7 +92,7 @@ export function B2BContractPay() {
     return <p className="text-sm text-red-300 text-center">{error}</p>;
   }
 
-  if (!clientSecret || !stripePromise || !options) {
+  if (!clientSecret || !stripePromise || !options || !order) {
     return <p className="text-foreground/80 text-center">Loading payment…</p>;
   }
 
@@ -93,10 +102,10 @@ export function B2BContractPay() {
         Payment
       </p>
       <p className="mt-2 text-sm text-foreground/75 leading-relaxed">
-        Complete the $2,000 start payment shown in the accepted Commercial Partnerships agreement. Cards and US Bank Account (ACH) are supported. The remaining $2,000 completion payment is due only when the 3rd account reaches Onboarded status.
+        Complete the {formatCurrency(order.dueTodayCents)} start payment shown in the accepted {order.tierName} Commercial Partnerships agreement. Cards and US Bank Account (ACH) are supported. The remaining {formatCurrency(order.completionFeeCents)} is due through a separate Stripe payment request or invoice when the {ordinal(order.completionJobCount)} qualifying job is dispatched in writing. It is not charged automatically through this checkout.
       </p>
       <Elements stripe={stripePromise} options={options}>
-        <ConfirmStep confirmLabel="Pay $2,000 now" returnUrl={returnUrl} />
+        <ConfirmStep confirmLabel={`Pay ${formatCurrency(order.dueTodayCents)} now`} returnUrl={returnUrl} />
       </Elements>
     </div>
   );
