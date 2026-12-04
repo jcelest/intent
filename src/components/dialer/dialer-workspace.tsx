@@ -4,6 +4,7 @@ import type { Call as VoiceCall, Device as VoiceDevice } from "@twilio/voice-sdk
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { dialerLeadListUrl } from "@/lib/dialer-lead-query";
+import { sortLeadsByLastCall, type LastCallSortDirection } from "@/lib/dialer-lead-sort";
 import { Logo } from "@/components/ui/logo";
 
 type Row = Record<string, unknown>;
@@ -1837,6 +1838,7 @@ function ResponsiveLeadsView(props: LeadsViewProps) {
 
 function LeadsView({ leads, allLeads, counts, users, lists, statusFilter, setStatusFilter, assigneeFilter = "all", setAssigneeFilter, currentUser, setterLeadStats = [], search, setSearch, selectedIds, setSelectedIds, onDial, dialSessionState, voiceReadiness, voiceReadinessMessage, isOnline, wakeLockActive, onPrepareCalling, onStartPowerDial, onPausePowerDial, onOpenDialpad, onOpenGuardrails, onAdd, onImport, onRefresh, onRequestDeleteLead, onRequestDeleteBulk, onNotify }: LeadsViewProps) {
   const [assigning, setAssigning] = useState(false);
+  const [lastCallSort, setLastCallSort] = useState<LastCallSortDirection | null>(null);
   const currentUserId = text(currentUser, "id");
   const isOwner = text(currentUser, "role") === "owner";
   const myAssignedLeads = allLeads.filter((l) => text(l, "assigned_user_id") === currentUserId);
@@ -1850,8 +1852,12 @@ function LeadsView({ leads, allLeads, counts, users, lists, statusFilter, setSta
   const totalAssignedCount = number(counts, "total_assigned") || (allLeads.length - unassignedLeads.length);
 
   const retryFilters = RETRY_DISPOSITIONS.map((value) => [value, STATUS_LABELS[value], allLeads.filter((lead) => text(lead, "disposition") === value).length] as const);
-  const selection = useLeadSelectionController(leads, selectedIds, setSelectedIds);
-  const shownIds = leads.map((lead) => text(lead, "id"));
+  const displayedLeads = useMemo(
+    () => lastCallSort ? sortLeadsByLastCall(leads, lastCallSort) : leads,
+    [lastCallSort, leads],
+  );
+  const selection = useLeadSelectionController(displayedLeads, selectedIds, setSelectedIds);
+  const shownIds = displayedLeads.map((lead) => text(lead, "id"));
   const allShownSelected = shownIds.length > 0 && shownIds.every((id) => selectedIds.includes(id));
   const hasRetrySelection = allLeads.some((lead) => selectedIds.includes(text(lead, "id")) && (text(lead, "status") === "try_again" || (RETRY_DISPOSITIONS as readonly string[]).includes(text(lead, "disposition"))));
   const toggleShown = () => setSelectedIds(allShownSelected
@@ -2163,7 +2169,7 @@ function LeadsView({ leads, allLeads, counts, users, lists, statusFilter, setSta
           {" · "}{lists.length} lists · Drag checkboxes or Shift-click a range
         </div>
       </div>
-      <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-left"><thead><tr className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[10px] font-bold uppercase tracking-[.12em] text-[#64748b]"><th className="w-12 px-4 py-3"><input aria-label="Select all shown leads" type="checkbox" checked={allShownSelected} onChange={toggleShown}/></th><th className="px-3 py-3">Prospect</th><th className="px-3 py-3">Contact</th><th className="px-3 py-3">Status</th><th className="px-3 py-3">Last call</th><th className="px-3 py-3">Setter</th><th className="px-3 py-3 text-right">Action</th></tr></thead><tbody className="divide-y divide-[#e2e8f0]">{leads.map((lead) => {
+      <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-left"><thead><tr className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[10px] font-bold uppercase tracking-[.12em] text-[#64748b]"><th className="w-12 px-4 py-3"><input aria-label="Select all shown leads" type="checkbox" checked={allShownSelected} onChange={toggleShown}/></th><th className="px-3 py-3">Prospect</th><th className="px-3 py-3">Contact</th><th className="px-3 py-3">Status</th><th className="px-3 py-3" aria-sort={lastCallSort === "asc" ? "ascending" : lastCallSort === "desc" ? "descending" : "none"}><button type="button" onClick={() => setLastCallSort((current) => current === "desc" ? "asc" : "desc")} className="inline-flex items-center gap-1.5 rounded px-1 py-1 hover:bg-[#e7f1fb] hover:text-[#1266c4]" title="Sort by last call"><span>Last call</span><span aria-hidden="true" className="text-sm leading-none">{lastCallSort === "asc" ? "↑" : lastCallSort === "desc" ? "↓" : "↕"}</span></button></th><th className="px-3 py-3">Setter</th><th className="px-3 py-3 text-right">Action</th></tr></thead><tbody className="divide-y divide-[#e2e8f0]">{displayedLeads.map((lead) => {
         const owner = getBusinessOwner(lead);
         const comp = text(lead, "company");
         return (
