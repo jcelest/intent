@@ -3,6 +3,7 @@
 import type { Call as VoiceCall, Device as VoiceDevice } from "@twilio/voice-sdk";
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { dialerLeadListUrl } from "@/lib/dialer-lead-query";
 import { Logo } from "@/components/ui/logo";
 
 type Row = Record<string, unknown>;
@@ -486,13 +487,14 @@ export function DialerWorkspace() {
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const pausedForBackgroundRef = useRef(false);
   const placeCallRef = useRef<(lead: Row) => Promise<void>>(async () => undefined);
+  const leadsRequestUrl = dialerLeadListUrl(statusFilter);
 
   const refresh = useCallback(async () => {
     setError("");
     try {
       const [overviewData, leadsData, settingsData, listsData] = await Promise.all([
         api<Row>("/api/dialer/overview"),
-        api<{ leads: Row[] }>("/api/dialer/leads?limit=1000"),
+        api<{ leads: Row[] }>(leadsRequestUrl),
         api<Row>("/api/dialer/settings"),
         api<{ lists: Row[] }>("/api/dialer/lists"),
       ]);
@@ -510,13 +512,13 @@ export function DialerWorkspace() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load the dialer.");
     } finally { setLoading(false); }
-  }, []);
+  }, [leadsRequestUrl]);
 
   const silentSync = useCallback(async () => {
     try {
       const [overviewData, leadsData] = await Promise.all([
         api<Row>("/api/dialer/overview"),
-        api<{ leads: Row[] }>("/api/dialer/leads?limit=1000"),
+        api<{ leads: Row[] }>(leadsRequestUrl),
       ]);
       setOverview((prev) => ({ ...prev, ...overviewData }));
       setLeads((prev) => {
@@ -527,7 +529,7 @@ export function DialerWorkspace() {
     } catch {
       // background polling fails silently
     }
-  }, []);
+  }, [leadsRequestUrl]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 

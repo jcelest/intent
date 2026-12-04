@@ -38,7 +38,7 @@
     "test:trade-demand": "node --experimental-strip-types --test tests/trade-demand.test.mjs",
     "test:opportunity-intelligence": "node --require ./scripts/node-userinfo-shim.cjs --import tsx --test tests/opportunity-intelligence.test.mjs tests/opportunity-hub.test.mjs tests/parcel-geography.test.mjs tests/management-firm-sync.test.mjs tests/management-firm-portfolios.test.mjs tests/management-portfolio-collectors.test.mjs tests/maintenance-purchasing-intelligence.test.mjs tests/commercial-channel-intelligence.test.mjs tests/permit-property-screen.test.mjs",
     "test:procurement-inbox": "node --require ./scripts/node-userinfo-shim.cjs --import tsx --test tests/procurement-inbox.test.mjs",
-    "test:dialer": "node --experimental-strip-types --test tests/dialer-outcomes.test.mjs",
+    "test:dialer": "node --experimental-strip-types --test tests/dialer-outcomes.test.mjs tests/dialer-lead-query.test.mjs",
     "test:matrix": "node --env-file=.env.development.local scripts/phase-h-test-matrix.mjs"
   },
   "dependencies": {
