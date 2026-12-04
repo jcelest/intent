@@ -498,6 +498,7 @@ def apply_matches(
     matches: dict[int, list[Match]],
     output_dir: Path,
     stats: dict[str, object],
+    output_prefix: str = "hvac",
 ) -> dict[str, object]:
     enriched = frame.copy()
     extra_columns = [
@@ -561,6 +562,7 @@ def apply_matches(
             alternatives.append(
                 {
                     "candidate_row": int(index) + 2,
+                    "trade_slug": enriched.at[index, "trade_slug"] if "trade_slug" in enriched else "",
                     "dbpr_license_number": enriched.at[index, "dbpr_license_number"],
                     "dba_business_name": enriched.at[index, "dba_business_name"],
                     "contractor_name": enriched.at[index, "contractor_name"],
@@ -571,10 +573,10 @@ def apply_matches(
             )
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    enriched_path = output_dir / "hvac_sunbiz_enriched.csv"
-    review_path = output_dir / "hvac_sunbiz_needs_review.csv"
-    alternatives_path = output_dir / "hvac_sunbiz_match_alternatives.csv"
-    summary_path = output_dir / "hvac_sunbiz_summary.json"
+    enriched_path = output_dir / f"{output_prefix}_sunbiz_enriched.csv"
+    review_path = output_dir / f"{output_prefix}_sunbiz_needs_review.csv"
+    alternatives_path = output_dir / f"{output_prefix}_sunbiz_match_alternatives.csv"
+    summary_path = output_dir / f"{output_prefix}_sunbiz_summary.json"
     enriched.to_csv(enriched_path, index=False, encoding="utf-8-sig")
     review = enriched.loc[enriched["sunbiz_match_confidence"].ne("high_officer")]
     review.to_csv(review_path, index=False, encoding="utf-8-sig")
@@ -614,6 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-matches", type=int, default=5, help="Maximum retained Sunbiz alternatives per candidate"
     )
+    parser.add_argument("--output-prefix", default="hvac", help="Filename prefix for generated outputs")
     return parser
 
 
@@ -626,7 +629,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         frame, candidates = load_candidates(args.candidates)
         print(f"Loaded {len(candidates):,} HVAC candidates.", flush=True)
         matches, stats = scan_cordata(args.cordata, candidates, args.max_matches)
-        summary = apply_matches(frame, matches, args.output, stats)
+        summary = apply_matches(frame, matches, args.output, stats, args.output_prefix)
     except (FileNotFoundError, ValueError) as exc:
         parser.exit(2, f"error: {exc}\n")
     counts = summary["best_match_counts"]

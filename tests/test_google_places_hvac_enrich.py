@@ -55,6 +55,23 @@ class GooglePlacesEnrichTests(unittest.TestCase):
         }
         self.assertGreaterEqual(enrich.place_score(row, place), enrich.MATCH_THRESHOLD)
 
+    def test_fallback_query_uses_trade(self):
+        row = self.row()
+        row["trade_slug"] = "electrical"
+        self.assertIn("electrical contractor", enrich.fallback_query_for(row))
+
+    def test_search_ranking_prefers_sunbiz_confidence(self):
+        weak = self.row()
+        weak["dbpr_license_number"] = "LOW"
+        weak["sunbiz_match_confidence"] = "probable"
+        weak["sunbiz_match_score"] = "100"
+        strong = self.row()
+        strong["dbpr_license_number"] = "HIGH"
+        strong["sunbiz_match_confidence"] = "high_officer"
+        strong["sunbiz_match_score"] = "90"
+        ranked = enrich.rank_rows_for_search([weak, strong])
+        self.assertEqual(ranked[0]["dbpr_license_number"], "HIGH")
+
     def test_details_cap_is_reserved_before_requests(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

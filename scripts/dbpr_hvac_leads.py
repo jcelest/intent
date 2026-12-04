@@ -177,11 +177,11 @@ def _looks_like_header(row: Sequence[str]) -> bool:
     )
 
 
-def _validate_sample(rows: Sequence[Sequence[str]]) -> None:
+def _validate_sample(rows: Sequence[Sequence[str]], expected_board: str = "06") -> None:
     if not rows:
         raise LayoutError("The input contains no data records.")
     mapped = [row[:21] for row in rows]
-    board_ok = sum(clean_text(row[0]) == "06" for row in mapped) / len(mapped)
+    board_ok = sum(clean_text(row[0]) == expected_board for row in mapped) / len(mapped)
     status_ok = sum(clean_text(row[13]).upper() in PRIMARY_STATUS for row in mapped) / len(mapped)
     secondary_ok = sum(clean_text(row[14]).upper() in SECONDARY_STATUS for row in mapped) / len(mapped)
     state_ok = sum(bool(re.fullmatch(r"[A-Z]{2}|", clean_text(row[9]).upper())) for row in mapped) / len(mapped)
@@ -194,7 +194,10 @@ def _validate_sample(rows: Sequence[Sequence[str]]) -> None:
 
     problems = []
     if board_ok < 0.95:
-        problems.append(f"column 1 Board Number validation was {board_ok:.1%}, expected mostly '06'")
+        problems.append(
+            f"column 1 Board Number validation was {board_ok:.1%}, "
+            f"expected mostly {expected_board!r}"
+        )
     if status_ok < 0.95:
         problems.append(f"column 14 Primary Status validation was {status_ok:.1%}")
     if secondary_ok < 0.95:
@@ -213,7 +216,7 @@ def _validate_sample(rows: Sequence[Sequence[str]]) -> None:
         )
 
 
-def inspect_layout(path: Path) -> LayoutInspection:
+def inspect_layout(path: Path, expected_board: str = "06") -> LayoutInspection:
     if not path.is_file():
         raise FileNotFoundError(f"Input CSV not found: {path}")
 
@@ -260,7 +263,7 @@ def inspect_layout(path: Path) -> LayoutInspection:
             raise LayoutError(
                 f"Expected 21 DBPR fields (or 22 with an empty trailing field); observed widths: {dict(widths)}."
             )
-        _validate_sample(sample)
+        _validate_sample(sample, expected_board)
         return LayoutInspection(
             encoding=encoding,
             total_records=total,
@@ -417,11 +420,16 @@ def build_candidates(
     max_age_days: int,
     include_expired: bool,
     exclusion_path: Path | None,
+    board_number_filter: str = "06",
+    occupation_codes: set[str] | None = None,
+    license_descriptions: dict[str, str] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
+    occupation_codes = occupation_codes or HVAC_CODES
+    license_descriptions = license_descriptions or HVAC_DESCRIPTIONS
     rejected: Counter[str] = Counter()
     board_number = source["board_number"].str.strip()
     occupation_code = source["occupation_code"].str.strip().str.upper()
-    relevant_mask = board_number.eq("06") & occupation_code.isin(HVAC_CODES)
+    relevant_mask = board_number.eq(board_number_filter) & occupation_code.isin(occupation_codes)
     rejected["non_hvac_category"] = int((~relevant_mask).sum())
     frame = source.loc[relevant_mask].copy()
     relevant_count = len(frame)
@@ -509,7 +517,7 @@ def build_candidates(
     rejected["existing_lead_exact_match"] = int(exact_excluded.sum())
     frame = frame.loc[~exact_excluded].copy()
 
-    frame["license_type"] = frame["occupation_code"].map(HVAC_DESCRIPTIONS)
+    frame["license_type"] = frame["occupation_code"].map(license_descriptions)
     frame["original_license_date"] = frame["_original_date"].dt.strftime("%Y-%m-%d")
     frame["license_status"] = frame.apply(
         lambda row: (
@@ -567,7 +575,9 @@ def write_outputs(
     candidates: pd.DataFrame,
     output_dir: Path,
     summary: dict[str, object],
+    output_files: dict[str, str] | None = None,
 ) -> dict[str, int]:
+    output_files = output_files or OUTPUT_FILES
     output_dir.mkdir(parents=True, exist_ok=True)
     cohorts = {
         "tier_1": candidates.loc[candidates["license_age_days"].between(0, 365)],
@@ -577,10 +587,10 @@ def write_outputs(
     cohort_counts = {key: len(value) for key, value in cohorts.items()}
     for key, frame in cohorts.items():
         (frame if not frame.empty else _empty_output_frame()).to_csv(
-            output_dir / OUTPUT_FILES[key], index=False, encoding="utf-8-sig"
+            output_dir / output_files[key], index=False, encoding="utf-8-sig"
         )
     (candidates if not candidates.empty else _empty_output_frame()).to_csv(
-        output_dir / OUTPUT_FILES["verification"], index=False, encoding="utf-8-sig"
+        output_dir / output_files["verification"], index=False, encoding="utf-8-sig"
     )
     summary["cohort_counts"] = {
         "0_365_days": cohort_counts["tier_1"],
@@ -588,7 +598,7 @@ def write_outputs(
         "731_1095_days": cohort_counts["tier_3"],
     }
     summary["candidates_needing_verification"] = len(candidates)
-    with (output_dir / OUTPUT_FILES["summary"]).open("w", encoding="utf-8") as handle:
+    with (output_dir / output_files["summary"]).open("w", encoding="utf-8") as handle:
         json.dump(summary, handle, indent=2, sort_keys=True)
         handle.write("\n")
     return cohort_counts
@@ -626,7 +636,12 @@ def run(args: argparse.Namespace) -> tuple[dict[str, object], dict[str, int]]:
     if not 0 <= args.max_age_days <= 1095:
         raise ValueError("--max-age-days must be between 0 and 1095 so every result belongs to an output cohort")
 
-    layout = inspect_layout(args.input)
+    board_number_filter = getattr(args, "board_number", "06")
+    occupation_codes = set(getattr(args, "occupation_codes", HVAC_CODES))
+    license_descriptions = getattr(args, "license_descriptions", HVAC_DESCRIPTIONS)
+    output_files = getattr(args, "output_files", OUTPUT_FILES)
+    trade_name = getattr(args, "trade_name", "HVAC")
+    layout = inspect_layout(args.input, board_number_filter)
     source = read_dbpr_csv(args.input, layout)
     candidates, counts = build_candidates(
         source=source,
@@ -634,6 +649,9 @@ def run(args: argparse.Namespace) -> tuple[dict[str, object], dict[str, int]]:
         max_age_days=args.max_age_days,
         include_expired=args.include_expired,
         exclusion_path=args.exclude,
+        board_number_filter=board_number_filter,
+        occupation_codes=occupation_codes,
+        license_descriptions=license_descriptions,
     )
     rejected = {
         key.removeprefix("rejected_"): value
@@ -645,6 +663,9 @@ def run(args: argparse.Namespace) -> tuple[dict[str, object], dict[str, int]]:
         "as_of_date": args.as_of.isoformat(),
         "input_file": str(args.input.resolve()),
         "exclude_file": str(args.exclude.resolve()) if args.exclude else None,
+        "trade_name": trade_name,
+        "board_number": board_number_filter,
+        "occupation_codes": sorted(occupation_codes),
         "dbpr_layout": {
             "published_fields": 21,
             "observed_physical_widths": layout.physical_widths,
@@ -653,6 +674,7 @@ def run(args: argparse.Namespace) -> tuple[dict[str, object], dict[str, int]]:
         },
         "total_dbpr_records_processed": layout.total_records,
         "relevant_hvac_records": counts["relevant_hvac_records"],
+        "relevant_trade_records": counts["relevant_hvac_records"],
         "active_eligible_records": counts["active_eligible_records"],
         "existing_leads_excluded": counts["existing_leads_excluded"],
         "ambiguous_duplicates": counts["ambiguous_duplicates"],
@@ -660,10 +682,10 @@ def run(args: argparse.Namespace) -> tuple[dict[str, object], dict[str, int]]:
         "include_expired": args.include_expired,
         "max_age_days": args.max_age_days,
     }
-    cohort_counts = write_outputs(candidates, args.output, summary)
+    cohort_counts = write_outputs(candidates, args.output, summary, output_files)
     duration = time.perf_counter() - started
     summary["processing_duration_seconds"] = round(duration, 3)
-    with (args.output / OUTPUT_FILES["summary"]).open("w", encoding="utf-8") as handle:
+    with (args.output / output_files["summary"]).open("w", encoding="utf-8") as handle:
         json.dump(summary, handle, indent=2, sort_keys=True)
         handle.write("\n")
     return summary, cohort_counts

@@ -55,6 +55,11 @@ CONFIDENCE_ORDER = {
     "ambiguous": 1,
     "unmatched": 0,
 }
+TRADE_QUERY_TERMS = {
+    "hvac": "HVAC contractor",
+    "plumbing": "plumbing contractor",
+    "electrical": "electrical contractor",
+}
 _write_lock = threading.Lock()
 _rate_lock = threading.Lock()
 _next_search_at = 0.0
@@ -137,7 +142,28 @@ def fallback_query_for(row: dict[str, str]) -> str:
         or clean(row.get("sunbiz_entity_name"))
         or clean(row.get("contractor_name"))
     )
-    return f"{business} {clean(row.get('city'))} FL HVAC contractor".strip()
+    trade_slug = clean(row.get("trade_slug")).lower()
+    trade_term = TRADE_QUERY_TERMS.get(trade_slug, "contractor")
+    return f"{business} {clean(row.get('city'))} FL {trade_term}".strip()
+
+
+def rank_rows_for_search(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Spend a limited search allowance on the strongest public-record matches first."""
+    def number(value: object) -> float:
+        try:
+            return float(clean(value))
+        except ValueError:
+            return 0.0
+
+    return sorted(
+        rows,
+        key=lambda row: (
+            CONFIDENCE_ORDER.get(clean(row.get("sunbiz_match_confidence")), 0),
+            number(row.get("sunbiz_match_score")),
+            -number(row.get("license_age_days")),
+        ),
+        reverse=True,
+    )
 
 
 def place_score(row: dict[str, str], place: dict[str, Any]) -> float:
@@ -472,6 +498,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--search-cap", type=int, default=FREE_TEXT_SEARCH_CAP)
     parser.add_argument("--details-cap", type=int, default=FREE_DETAILS_CAP)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--output-prefix", default="hvac")
+    parser.add_argument(
+        "--usage-ledger-dir",
+        type=Path,
+        default=Path("data/leads/google_shared_usage"),
+        help="Shared billing-account usage ledger directory used across all trades",
+    )
     return parser.parse_args()
 
 
@@ -492,12 +525,14 @@ def main() -> int:
     month = datetime.now(timezone.utc).strftime("%Y-%m")
     search_cache = args.output_dir / "google_text_search_cache.jsonl"
     detail_cache = args.output_dir / f"google_place_details_{month}.jsonl"
-    usage_path = args.output_dir / f"google_free_cap_usage_{month}.json"
-    searches = run_searches(rows, api_key, search_cache, args.search_cap, args.workers)
-    searches = run_fallback_searches(rows, api_key, search_cache, args.search_cap, args.workers)
+    args.usage_ledger_dir.mkdir(parents=True, exist_ok=True)
+    usage_path = args.usage_ledger_dir / f"google_free_cap_usage_{month}.json"
+    search_rows = rank_rows_for_search(rows)
+    searches = run_searches(search_rows, api_key, search_cache, args.search_cap, args.workers)
+    searches = run_fallback_searches(search_rows, api_key, search_cache, args.search_cap, args.workers)
     ranked = ranked_matches(rows, searches)
     details = run_details(ranked, api_key, detail_cache, usage_path, args.details_cap)
-    output_path = args.output_dir / "hvac_google_places_enriched.csv"
+    output_path = args.output_dir / f"{args.output_prefix}_google_places_enriched.csv"
     summary = merge_output(rows, fields, searches, details, output_path)
     summary.update(
         {
@@ -510,7 +545,9 @@ def main() -> int:
             "output": str(output_path.resolve()),
         }
     )
-    summary_path = args.output_dir / "hvac_google_places_summary.json"
+    summary["successful_text_searches"] = count_successful_jsonl(search_cache)
+    summary["shared_usage_ledger"] = str(usage_path.resolve())
+    summary_path = args.output_dir / f"{args.output_prefix}_google_places_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2), flush=True)
     return 0
