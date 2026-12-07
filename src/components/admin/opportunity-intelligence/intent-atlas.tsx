@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GeoJSONSource, Map as MapLibreMap, MapMouseEvent } from "maplibre-gl";
-import { FLORIDA_COUNTIES, calculateDistanceMiles } from "@/lib/florida-geo";
+import { FLORIDA_CITIES, FLORIDA_COUNTIES, calculateDistanceMiles } from "@/lib/florida-geo";
 import { classificationMeta } from "./hub-ui";
 
 type AtlasFeature = GeoJSON.Feature<GeoJSON.Point, Record<string, unknown>>;
 type AtlasCollection = GeoJSON.FeatureCollection<GeoJSON.Point, Record<string, unknown>>;
 type InspectorRecord = Record<string, string | number | boolean | null | undefined>;
+type SearchLocation = { longitude: number; latitude: number; label: string };
 
 const EMPTY: AtlasCollection = { type: "FeatureCollection", features: [] };
 const STYLE = { dark: "https://tiles.openfreemap.org/styles/dark", light: "https://tiles.openfreemap.org/styles/liberty" } as const;
@@ -81,6 +82,7 @@ export function IntentAtlas() {
   const polygonRef = useRef<Array<[number, number]>>([]);
   const radiusMilesRef = useRef("");
   const fetchTimer = useRef<number | null>(null);
+  const searchedLocation = useRef<SearchLocation | null>(null);
   const [theme, setTheme] = useState<keyof typeof STYLE>("dark");
   const [mode, setMode] = useState("markers");
   const [activeLayers, setActiveLayers] = useState<Set<string>>(() => new Set(DEFAULT_LAYERS));
@@ -94,6 +96,7 @@ export function IntentAtlas() {
   const [recordCount, setRecordCount] = useState(0);
   const [regionalCount, setRegionalCount] = useState(0);
   const [search, setSearch] = useState("");
+  const [searching, setSearching] = useState(false);
   const [notice, setNotice] = useState("Statewide view · move the map to query the visible area");
   const [drawMode, setDrawMode] = useState(false);
   const [polygon, setPolygon] = useState<Array<[number, number]>>([]);
@@ -140,6 +143,7 @@ export function IntentAtlas() {
     const source = (id: string, clustered = false) => { if (!map.getSource(id)) map.addSource(id, { type: "geojson", data: EMPTY, ...(clustered ? { cluster: true, clusterRadius: 52, clusterMaxZoom: 12 } : {}) }); };
     source("oi-opportunities", true); source("oi-density"); source("oi-regional"); source("oi-properties", true); source("oi-permits", true); source("oi-equipment", true); source("oi-portfolios", true);
     if (!map.getSource("oi-drawn-area")) map.addSource("oi-drawn-area", { type: "geojson", data: EMPTY });
+    if (!map.getSource("oi-search-location")) map.addSource("oi-search-location", { type: "geojson", data: EMPTY });
     const add = (layer: Parameters<MapLibreMap["addLayer"]>[0]) => { if (!map.getLayer(layer.id)) map.addLayer(layer); };
     add({ id: "oi-density-heat", type: "heatmap", source: "oi-density", layout: { visibility: "none" }, paint: { "heatmap-weight": 1, "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 4, 0.6, 13, 2.2], "heatmap-color": ["interpolate", ["linear"], ["heatmap-density"], 0, "rgba(0,0,0,0)", 0.2, "#475569", 0.45, "#0ea5e9", 0.72, "#f59e0b", 1, "#34d399"], "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 4, 13, 13, 45], "heatmap-opacity": 0.82 } });
     add({ id: "oi-value-heat", type: "heatmap", source: "oi-density", layout: { visibility: "none" }, paint: { "heatmap-weight": ["interpolate", ["linear"], ["coalesce", ["get", "documentedValue"], 0], 0, 0.05, 100000, 0.2, 1000000, 0.65, 10000000, 1], "heatmap-intensity": 1.1, "heatmap-color": ["interpolate", ["linear"], ["heatmap-density"], 0, "rgba(0,0,0,0)", 0.2, "#1d4ed8", 0.5, "#0891b2", 0.75, "#f59e0b", 1, "#22c55e"], "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 4, 15, 13, 50], "heatmap-opacity": 0.84 } });
@@ -156,6 +160,24 @@ export function IntentAtlas() {
     add({ id: "oi-portfolio-points", type: "circle", source: "oi-portfolios", filter: ["!", ["has", "point_count"]], paint: { "circle-color": "#c084fc", "circle-radius": 5, "circle-stroke-color": "#3b0764", "circle-stroke-width": 1.2 } });
     add({ id: "oi-drawn-fill", type: "fill", source: "oi-drawn-area", paint: { "fill-color": "#fbbf24", "fill-opacity": 0.1 } });
     add({ id: "oi-drawn-line", type: "line", source: "oi-drawn-area", paint: { "line-color": "#fbbf24", "line-width": 2, "line-dasharray": [2, 2] } });
+    add({ id: "oi-search-halo", type: "circle", source: "oi-search-location", paint: { "circle-color": "#fbbf24", "circle-radius": 16, "circle-opacity": 0.2, "circle-stroke-color": "#fbbf24", "circle-stroke-width": 2 } });
+    add({ id: "oi-search-pin", type: "circle", source: "oi-search-location", paint: { "circle-color": "#fbbf24", "circle-radius": 7, "circle-stroke-color": "#ffffff", "circle-stroke-width": 2.5 } });
+    add({ id: "oi-search-label", type: "symbol", source: "oi-search-location", layout: { "text-field": ["get", "label"], "text-size": 12, "text-offset": [0, 1.8], "text-anchor": "top", "text-allow-overlap": true }, paint: { "text-color": "#ffffff", "text-halo-color": "#111827", "text-halo-width": 2 } });
+  }, []);
+
+  const pinpointLocation = useCallback((location: SearchLocation, zoom: number) => {
+    searchedLocation.current = location;
+    const map = mapRef.current;
+    if (!map) return;
+    (map.getSource("oi-search-location") as GeoJSONSource | undefined)?.setData({
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        properties: { label: location.label },
+        geometry: { type: "Point", coordinates: [location.longitude, location.latitude] },
+      }],
+    });
+    map.flyTo({ center: [location.longitude, location.latitude], zoom });
   }, []);
 
   const fetchVisible = useCallback(async (fit = false) => {
@@ -194,6 +216,7 @@ export function IntentAtlas() {
       map.addControl(new maplibre.ScaleControl({ unit: "imperial" }), "bottom-right");
       map.on("load", async () => {
         installDataLayers(map);
+        if (searchedLocation.current) pinpointLocation(searchedLocation.current, map.getZoom());
         try {
           const response = await fetch("/api/opportunity-intelligence/hub/boundaries", { cache: "force-cache" });
           if (response.ok) {
@@ -229,7 +252,7 @@ export function IntentAtlas() {
       });
     });
     return () => { disposed = true; if (fetchTimer.current) window.clearTimeout(fetchTimer.current); mapRef.current?.remove(); mapRef.current = null; };
-  }, [fetchVisible, installDataLayers, theme]);
+  }, [fetchVisible, installDataLayers, pinpointLocation, theme]);
 
   useEffect(() => { applyData(); }, [activeLayers, applyData, polygon, radiusMiles]);
   useEffect(() => {
@@ -248,12 +271,42 @@ export function IntentAtlas() {
   const searchLocation = async () => {
     const clean = search.trim(); if (!clean) return;
     const county = FLORIDA_COUNTIES.find((item) => item.name.toLowerCase() === clean.toLowerCase().replace(/ county$/, ""));
-    if (county) { mapRef.current?.flyTo({ center: [county.lng, county.lat], zoom: 8 }); if (!selectedCounties.includes(county.name)) setSelectedCounties((current) => [...current, county.name]); return; }
-    const response = await fetch(`/api/opportunity-intelligence/hub/opportunities?search=${encodeURIComponent(clean)}&limit=10`);
-    const data = await response.json();
-    const mapped = data.records?.find((record: { latitude: number | null; longitude: number | null }) => record.latitude !== null && record.longitude !== null);
-    if (mapped) mapRef.current?.flyTo({ center: [mapped.longitude, mapped.latitude], zoom: 15 });
-    else setNotice(data.total ? `${data.total} matching records have regional or unknown geography; no property pin was fabricated.` : "No indexed address or opportunity matched this search.");
+    if (county) {
+      pinpointLocation({ longitude: county.lng, latitude: county.lat, label: `${county.name} County` }, 8);
+      if (!selectedCounties.includes(county.name)) setSelectedCounties((current) => [...current, county.name]);
+      return;
+    }
+    const city = FLORIDA_CITIES.find((item) => item.name.toLowerCase() === clean.toLowerCase().replace(/,?\s+fl(?:orida)?$/i, ""));
+    if (city) {
+      pinpointLocation({ longitude: city.lng, latitude: city.lat, label: `${city.name}, FL` }, 12);
+      setNotice(`Pinned ${city.name}, Florida.`);
+      return;
+    }
+
+    setSearching(true);
+    try {
+      if (/^\d{5}$/.test(clean)) {
+        const response = await fetch(`/api/opportunity-intelligence/hub/geocode?zip=${encodeURIComponent(clean)}`);
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.error || "ZIP location lookup failed.");
+        pinpointLocation(data.location, 12.5);
+        setNotice(`Pinned ZIP ${clean}${data.location.placeName ? ` · ${data.location.placeName}, FL` : ""}.`);
+        return;
+      }
+
+      const response = await fetch(`/api/opportunity-intelligence/hub/opportunities?search=${encodeURIComponent(clean)}&limit=10`);
+      const data = await response.json();
+      const mapped = data.records?.find((record: { latitude: number | null; longitude: number | null; title?: string }) => record.latitude !== null && record.longitude !== null);
+      if (mapped) {
+        pinpointLocation({ longitude: mapped.longitude, latitude: mapped.latitude, label: mapped.title || clean }, 15);
+      } else {
+        setNotice(data.total ? `${data.total} matching records have regional or unknown geography; no property pin was fabricated.` : "No indexed address or opportunity matched this search.");
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Location search failed.");
+    } finally {
+      setSearching(false);
+    }
   };
 
   const clearArea = () => { drawPoints.current = []; setPolygon([]); setRadiusMiles(""); (mapRef.current?.getSource("oi-drawn-area") as GeoJSONSource | undefined)?.setData(EMPTY); };
@@ -279,7 +332,7 @@ export function IntentAtlas() {
     <aside className={`absolute bottom-3 left-3 top-14 z-20 flex flex-col border border-white/10 bg-[#0b0f13]/95 shadow-2xl backdrop-blur transition-[width] ${filterCollapsed ? "w-10" : "w-[290px]"}`}>
       <button onClick={() => setFilterCollapsed((value) => !value)} className="flex h-10 items-center justify-between border-b border-white/[0.08] px-3 text-xs text-white"><span className={filterCollapsed ? "hidden" : "block"}>Layers & geography</span><span>{filterCollapsed ? "›" : "‹"}</span></button>
       {!filterCollapsed && <div className="flex-1 overflow-y-auto">
-        <div className="border-b border-white/[0.07] p-3"><div className="flex gap-1"><input value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => event.key === "Enter" && searchLocation()} placeholder="Address, ZIP, county…" className="min-w-0 flex-1 border border-white/10 bg-black/25 px-2 py-1.5 text-xs text-white outline-none focus:border-amber-300/40" /><button onClick={searchLocation} className="border border-white/10 px-2 text-xs text-amber-200">Find</button></div></div>
+        <div className="border-b border-white/[0.07] p-3"><div className="flex gap-1"><input value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => event.key === "Enter" && !searching && searchLocation()} placeholder="Address, ZIP, county…" className="min-w-0 flex-1 border border-white/10 bg-black/25 px-2 py-1.5 text-xs text-white outline-none focus:border-amber-300/40" /><button onClick={searchLocation} disabled={searching} className="border border-white/10 px-2 text-xs text-amber-200 disabled:opacity-50">{searching ? "Finding…" : "Find"}</button></div></div>
         <div className="border-b border-white/[0.07] p-3"><div className="mb-2 flex items-center justify-between"><span className="text-[10px] uppercase tracking-wider text-[#727c85]">Geographic controls</span><button onClick={() => setSelectedCounties([])} className="text-[9px] text-[#66717a]">Clear</button></div><details><summary className="cursor-pointer text-xs text-[#a7afb7]">Counties {selectedCounties.length ? `· ${selectedCounties.length} selected` : "· statewide"}</summary><div className="mt-2 grid max-h-36 grid-cols-2 gap-1 overflow-y-auto">{FLORIDA_COUNTIES.map((county) => <label key={county.fips} className="flex items-center gap-1.5 text-[10px] text-[#8f99a1]"><input type="checkbox" checked={selectedCounties.includes(county.name)} onChange={() => toggleCounty(county.name)} className="accent-amber-300" />{county.name}</label>)}</div></details><div className="mt-3 grid grid-cols-2 gap-2"><button onClick={() => { selectedCountiesRef.current = selectedCounties; fetchVisible(true); }} className="border border-white/10 px-2 py-1.5 text-[10px] text-[#aab2b9]">Apply & fit</button><button onClick={() => fetchVisible()} className="border border-white/10 px-2 py-1.5 text-[10px] text-[#aab2b9]">Visible area</button></div><label className="mt-3 block"><span className="text-[10px] text-[#6f7982]">Radius from map center (miles)</span><input type="number" value={radiusMiles} onChange={(event) => setRadiusMiles(event.target.value)} placeholder="No radius" className="mt-1 w-full border border-white/10 bg-black/25 px-2 py-1.5 text-xs text-white outline-none" /></label><div className="mt-2 grid grid-cols-2 gap-2"><button onClick={() => { setDrawMode((value) => !value); if (!drawMode) drawPoints.current = []; }} className={`border px-2 py-1.5 text-[10px] ${drawMode ? "border-amber-300/40 text-amber-100" : "border-white/10 text-[#aab2b9]"}`}>{drawMode ? "Finish polygon" : "Draw polygon"}</button><button onClick={clearArea} className="border border-white/10 px-2 py-1.5 text-[10px] text-[#aab2b9]">Clear area</button></div>{polygon.length >= 3 && <button onClick={saveArea} className="mt-2 w-full border border-amber-300/30 bg-amber-300/[0.06] px-2 py-1.5 text-[10px] text-amber-100">Save geographic area</button>}</div>
         {LAYER_GROUPS.map((group) => <div key={group.title} className="border-b border-white/[0.07] p-3"><div className="mb-2 text-[10px] uppercase tracking-wider text-[#727c85]">{group.title}</div><div className="space-y-1.5">{group.items.map(([id,label,color]) => <label key={id} className="flex cursor-pointer items-center justify-between gap-2 text-[11px] text-[#a3abb2]"><span className="flex items-center gap-2"><span className="h-2 w-2" style={{ background: color }} />{label}</span><input type="checkbox" checked={activeLayers.has(id)} onChange={() => toggleLayer(id)} className="accent-amber-300" /></label>)}</div></div>)}
       </div>}
