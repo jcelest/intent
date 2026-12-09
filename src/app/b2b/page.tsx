@@ -14,17 +14,17 @@ const processSteps = [
   {
     title: "Define the work you want.",
     description:
-      "Josh and the owner agree on territory, trade, crew capacity, and which jobs or accounts are worth pursuing.",
+      "Intent's commercial partnerships team works with the business owner to define territory, trade, crew capacity, and which jobs or accounts are worth pursuing.",
   },
   {
     title: "Get in front of the buyer.",
     description:
-      "Josh handles outreach and follow-up, identifies who assigns the work, and confirms whether they are accepting vendors or bids.",
+      "Our team handles outreach and follow-up, identifies who assigns the work, and confirms whether the buyer is accepting vendors or bids.",
   },
   {
     title: "Complete vendor onboarding.",
     description:
-      "Josh coordinates the vendor process and clarifies what the buyer expects. The contractor approves pricing, submits bids when required, and delivers the work.",
+      "Intent coordinates the vendor process and clarifies what the buyer expects. The contractor approves pricing, submits bids when required, and delivers the work.",
   },
 ];
 
