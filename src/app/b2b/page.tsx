@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Footer } from "@/components/sections/footer";
 import { Header } from "@/components/sections/header";
 import { InquiryFormSection } from "@/components/sections/inquiry-form-section";
+import { B2BOpportunityDemo } from "@/components/sections/b2b-opportunity-demo";
 import { B2B_TIERS, ordinal } from "@/lib/b2b-offer";
 import { BRAND_NAME, SITE_URL } from "@/lib/seo";
 import { formatCurrency } from "@/lib/utils";
@@ -115,6 +116,8 @@ export default function B2BPage() {
             <div className="mt-9 flex justify-center"><CallLink className="w-full sm:w-auto" /></div>
           </div>
         </section>
+
+        <B2BOpportunityDemo />
 
         <section aria-labelledby="process-heading" className="px-4 py-20 sm:px-6 sm:py-24 lg:px-8 lg:py-28">
           <div className="mx-auto max-w-6xl">
