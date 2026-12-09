@@ -175,7 +175,7 @@ export function InquiryFormSection({
         </h2>
         <p className="mt-4 text-muted text-center">
           {mode === "b2b"
-            ? "Tell Josh your trade, service area, and the kind of commercial account you want to pursue."
+            ? "Tell our commercial partnerships team your trade, service area, and the kind of commercial account you want to pursue."
             : mode === "ads"
             ? "Tell us about your offer, market, current advertising, and growth goals. We’ll assess fit and the acquisition path before proposing scope."
             : mode === "content"
