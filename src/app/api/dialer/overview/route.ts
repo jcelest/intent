@@ -12,6 +12,7 @@ export async function GET(request: Request) {
   if (auth.response || !auth.user) return auth.response;
   const owner = auth.user.role === "owner";
   const userId = auth.user.id;
+  const compact = new URL(request.url).searchParams.get("compact") === "true";
 
   const counts = owner
     ? await sql`
@@ -72,6 +73,16 @@ export async function GET(request: Request) {
           COUNT(*) FILTER (WHERE started_at >= DATE_TRUNC('week', CURRENT_DATE))::int AS calls_week
         FROM dialer_calls WHERE user_id = ${userId}
       `;
+
+  if (compact) {
+    return NextResponse.json({
+      user: auth.user,
+      counts: counts[0] || {},
+      metrics: metrics[0] || {},
+    }, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
+  }
 
   const recentCalls = owner
     ? await sql`

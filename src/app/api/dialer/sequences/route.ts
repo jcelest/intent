@@ -7,7 +7,12 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   const auth = await requireDialerSession(request);
   if (auth.response) return auth.response;
-  const sequences = await sql`SELECT * FROM dialer_sequences ORDER BY active DESC, created_at DESC`;
+  const sequences = await sql`
+    SELECT id, name, description, active, steps, created_by, created_at, updated_at
+    FROM dialer_sequences
+    ORDER BY active DESC, created_at DESC
+    LIMIT 100
+  `;
   return NextResponse.json({ sequences });
 }
 
@@ -39,4 +44,3 @@ export async function PATCH(request: Request) {
   `;
   return NextResponse.json({ sequence: rows[0] || null });
 }
-

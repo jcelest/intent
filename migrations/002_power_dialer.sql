@@ -182,6 +182,5 @@ CREATE TABLE IF NOT EXISTS dialer_settings (
 INSERT INTO dialer_settings (key, value)
 VALUES
   ('workspace', '{"name":"Intent Dialer","timezone":"America/New_York","callWindowStart":"08:00","callWindowEnd":"20:00","maxDailyAttempts":3}'::jsonb),
-  ('twilio', '{"recordingEnabled":false,"inboundMode":"ring_agents"}'::jsonb)
+  ('twilio', '{"recordingEnabled":true,"inboundMode":"ring_agents"}'::jsonb)
 ON CONFLICT (key) DO NOTHING;
-

@@ -9,7 +9,7 @@ export async function GET(request: Request) {
   const auth = await requireDialerSession(request);
   if (auth.response || !auth.user) return auth.response;
   const url = new URL(request.url);
-  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 250), 1), 1000);
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 100), 1), 250);
   const scope = url.searchParams.get("scope");
   const repId = url.searchParams.get("repId");
 
@@ -19,7 +19,10 @@ export async function GET(request: Request) {
   const calls = targetUserId
     ? await sql`
         SELECT
-          c.*,
+          c.id, c.lead_id, c.user_id, c.direction, c.from_number, c.to_number,
+          c.twilio_parent_call_sid, c.twilio_call_sid, c.status, c.disposition,
+          c.notes, c.started_at, c.answered_at, c.ended_at, c.duration_seconds,
+          c.recording_sid, c.recording_url, c.callback_sequence, c.created_at, c.updated_at,
           u.display_name AS user_name,
           u.role AS user_role,
           l.first_name,
@@ -27,7 +30,14 @@ export async function GET(request: Request) {
           l.company,
           l.city,
           l.state,
-          l.metadata,
+          COALESCE(
+            NULLIF(l.metadata->>'business_owner', ''),
+            NULLIF(l.metadata->>'owner_name', ''),
+            NULLIF(l.metadata->>'raw_contractor_name', ''),
+            NULLIF(l.metadata->>'contractor_name', ''),
+            NULLIF(l.metadata->>'licensee_owner', ''),
+            NULLIF(l.metadata->>'contact', '')
+          ) AS business_owner,
           l.notes AS lead_notes,
           l.phone_e164 AS lead_phone
         FROM dialer_calls c
@@ -38,7 +48,10 @@ export async function GET(request: Request) {
       `
     : await sql`
         SELECT
-          c.*,
+          c.id, c.lead_id, c.user_id, c.direction, c.from_number, c.to_number,
+          c.twilio_parent_call_sid, c.twilio_call_sid, c.status, c.disposition,
+          c.notes, c.started_at, c.answered_at, c.ended_at, c.duration_seconds,
+          c.recording_sid, c.recording_url, c.callback_sequence, c.created_at, c.updated_at,
           u.display_name AS user_name,
           u.role AS user_role,
           l.first_name,
@@ -46,7 +59,14 @@ export async function GET(request: Request) {
           l.company,
           l.city,
           l.state,
-          l.metadata,
+          COALESCE(
+            NULLIF(l.metadata->>'business_owner', ''),
+            NULLIF(l.metadata->>'owner_name', ''),
+            NULLIF(l.metadata->>'raw_contractor_name', ''),
+            NULLIF(l.metadata->>'contractor_name', ''),
+            NULLIF(l.metadata->>'licensee_owner', ''),
+            NULLIF(l.metadata->>'contact', '')
+          ) AS business_owner,
           l.notes AS lead_notes,
           l.phone_e164 AS lead_phone
         FROM dialer_calls c
@@ -56,4 +76,3 @@ export async function GET(request: Request) {
       `;
   return NextResponse.json({ calls });
 }
-

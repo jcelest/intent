@@ -9,16 +9,21 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const auth = await requireDialerSession(request);
   if (auth.response || !auth.user) return auth.response;
-  const status = new URL(request.url).searchParams.get("status") || "open";
+  const params = new URL(request.url).searchParams;
+  const status = params.get("status") || "open";
+  const limit = Math.min(Math.max(Number(params.get("limit") || 100), 1), 250);
   const tasks = await sql`
-    SELECT t.*, l.first_name, l.last_name, l.company, l.phone_e164, u.display_name AS assigned_name
+    SELECT
+      t.id, t.lead_id, t.assigned_user_id, t.created_by, t.task_type, t.title,
+      t.description, t.status, t.due_at, t.completed_at, t.created_at, t.updated_at,
+      l.first_name, l.last_name, l.company, l.phone_e164, u.display_name AS assigned_name
     FROM dialer_tasks t
     LEFT JOIN dialer_leads l ON l.id = t.lead_id
     LEFT JOIN dialer_users u ON u.id = t.assigned_user_id
     WHERE (${status} = 'all' OR t.status = ${status})
       AND (${auth.user.role} = 'owner' OR t.assigned_user_id = ${auth.user.id} OR t.assigned_user_id IS NULL)
     ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END, t.due_at ASC NULLS LAST, t.created_at DESC
-    LIMIT 500
+    LIMIT ${limit}
   `;
   return NextResponse.json({ tasks });
 }
@@ -61,4 +66,3 @@ export async function PATCH(request: Request) {
   `;
   return NextResponse.json({ task: rows[0] || null });
 }
-

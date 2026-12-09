@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isDialerRecordingEnabled } from "@/lib/dialer-economy";
 import { sql } from "@/lib/db";
 import { absoluteCallbackUrl, twilio, validateTwilioWebhook } from "@/lib/twilio-server";
 
@@ -20,7 +21,7 @@ export async function POST(request: Request) {
   const users = await sql`SELECT id FROM dialer_users WHERE active = TRUE ORDER BY role DESC, display_name`;
   const settingRows = await sql`SELECT value FROM dialer_settings WHERE key = 'twilio' LIMIT 1`;
   const setting = (settingRows[0]?.value || {}) as { recordingEnabled?: boolean };
-  const isRecordingEnabled = setting.recordingEnabled !== false;
+  const isRecordingEnabled = isDialerRecordingEnabled(setting);
   const recordingCallback = absoluteCallbackUrl(request, `/api/twilio/recording?callId=${callId}`);
 
   const response = new twilio.twiml.VoiceResponse();
@@ -39,4 +40,3 @@ export async function POST(request: Request) {
   }
   return new NextResponse(response.toString(), { headers: { "Content-Type": "text/xml; charset=utf-8" } });
 }
-

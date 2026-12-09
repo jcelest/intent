@@ -94,49 +94,52 @@ export async function GET(request: Request) {
   const search = url.searchParams.get("search")?.trim() || "";
   const assignee = url.searchParams.get("assignee") || "all";
   const listId = url.searchParams.get("listId");
-  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 250), 1), 1000);
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 250), 1), 500);
+  const offset = Math.min(Math.max(Number(url.searchParams.get("offset") || 0), 0), 100_000);
   const showArchived = url.searchParams.get("archived") === "true" || status === "archived";
   const normalizedStatus = ["to_call", "try_again", "follow_up", "closed"].includes(status) ? status : null;
   const searchTerm = `%${search}%`;
 
-  const [leads, assignmentCounts] = await Promise.all([
-    sql`
-      SELECT l.*, u.display_name AS assigned_name,
-        COALESCE((SELECT ARRAY_AGG(dl.name ORDER BY dl.name)
-          FROM dialer_list_members lm JOIN dialer_lists dl ON dl.id = lm.list_id
-          WHERE lm.lead_id = l.id), '{}') AS lists
-      FROM dialer_leads l
-      LEFT JOIN dialer_users u ON u.id = l.assigned_user_id
-      WHERE COALESCE(l.archived, FALSE) = ${showArchived}
-        AND (${normalizedStatus}::text IS NULL OR l.status = ${normalizedStatus})
-        AND (${search} = '' OR CONCAT_WS(' ', l.first_name, l.last_name, l.company, l.phone_e164, l.email, l.city, l.state) ILIKE ${searchTerm})
-        AND (${assignee} = 'all' OR (${assignee} = 'unassigned' AND l.assigned_user_id IS NULL) OR l.assigned_user_id::text = ${assignee})
-        AND (${listId}::text IS NULL OR EXISTS (
-          SELECT 1 FROM dialer_list_members lm WHERE lm.lead_id = l.id AND lm.list_id::text = ${listId}
-        ))
-        AND (${auth.user.role} = 'owner' OR l.assigned_user_id = ${auth.user.id} OR l.assigned_user_id IS NULL)
-      ORDER BY
-        CASE WHEN l.next_call_at IS NOT NULL AND l.next_call_at <= CURRENT_TIMESTAMP THEN 0 ELSE 1 END,
-        l.priority DESC, l.created_at DESC
-      LIMIT ${limit}
-    `,
-    sql`
-      SELECT
-        COUNT(*) FILTER (WHERE COALESCE(archived, FALSE) = FALSE AND assigned_user_id = ${auth.user.id})::int AS assigned_to_me,
-        COUNT(*) FILTER (WHERE COALESCE(archived, FALSE) = FALSE AND assigned_user_id = ${auth.user.id} AND status = 'to_call' AND do_not_call = FALSE)::int AS assigned_to_me_to_call,
-        COUNT(*) FILTER (WHERE COALESCE(archived, FALSE) = FALSE AND assigned_user_id = ${auth.user.id} AND status = 'try_again' AND do_not_call = FALSE)::int AS assigned_to_me_try_again,
-        COUNT(*) FILTER (WHERE COALESCE(archived, FALSE) = FALSE AND assigned_user_id = ${auth.user.id} AND status = 'follow_up' AND do_not_call = FALSE)::int AS assigned_to_me_follow_up,
-        COUNT(*) FILTER (WHERE COALESCE(archived, FALSE) = FALSE AND assigned_user_id = ${auth.user.id} AND (status = 'closed' OR do_not_call = TRUE))::int AS assigned_to_me_closed,
-        COUNT(*) FILTER (WHERE COALESCE(archived, FALSE) = FALSE AND assigned_user_id IS NOT NULL)::int AS total_assigned,
-        COUNT(*) FILTER (WHERE COALESCE(archived, FALSE) = FALSE AND assigned_user_id IS NULL)::int AS total_unassigned,
-        COUNT(*) FILTER (WHERE COALESCE(archived, FALSE) = TRUE)::int AS archived
-      FROM dialer_leads
-    `,
-  ]);
+  const leads = await sql`
+    SELECT
+      l.id, l.first_name, l.last_name, l.company, l.title, l.phone_e164, l.email,
+      l.city, l.state, l.postal_code, l.timezone, l.status, l.disposition,
+      l.assigned_user_id, l.source, l.notes, l.priority, l.call_attempts,
+      l.last_call_at, l.next_call_at, l.last_contacted_at, l.do_not_call,
+      l.created_at, l.updated_at, l.archived, l.archived_at,
+      u.display_name AS assigned_name,
+      COALESCE(
+        NULLIF(l.metadata->>'business_owner', ''),
+        NULLIF(l.metadata->>'owner_name', ''),
+        NULLIF(l.metadata->>'raw_contractor_name', ''),
+        NULLIF(l.metadata->>'contractor_name', ''),
+        NULLIF(l.metadata->>'licensee_owner', ''),
+        NULLIF(l.metadata->>'contact', '')
+      ) AS business_owner
+    FROM dialer_leads l
+    LEFT JOIN dialer_users u ON u.id = l.assigned_user_id
+    WHERE COALESCE(l.archived, FALSE) = ${showArchived}
+      AND (${normalizedStatus}::text IS NULL OR l.status = ${normalizedStatus})
+      AND (${search} = '' OR CONCAT_WS(' ', l.first_name, l.last_name, l.company, l.phone_e164, l.email, l.city, l.state) ILIKE ${searchTerm})
+      AND (${assignee} = 'all' OR (${assignee} = 'unassigned' AND l.assigned_user_id IS NULL) OR l.assigned_user_id::text = ${assignee})
+      AND (${listId}::text IS NULL OR EXISTS (
+        SELECT 1 FROM dialer_list_members lm WHERE lm.lead_id = l.id AND lm.list_id::text = ${listId}
+      ))
+      AND (${auth.user.role} = 'owner' OR l.assigned_user_id = ${auth.user.id} OR l.assigned_user_id IS NULL)
+    ORDER BY
+      CASE WHEN l.next_call_at IS NOT NULL AND l.next_call_at <= CURRENT_TIMESTAMP THEN 0 ELSE 1 END,
+      l.priority DESC, l.created_at DESC
+    LIMIT ${limit + 1}
+    OFFSET ${offset}
+  `;
+
+  const hasMore = leads.length > limit;
 
   return NextResponse.json({
-    leads,
-    assignmentStats: assignmentCounts[0] || {},
+    leads: hasMore ? leads.slice(0, limit) : leads,
+    page: { limit, offset, hasMore },
+  }, {
+    headers: { "Cache-Control": "private, no-store" },
   });
 }
 

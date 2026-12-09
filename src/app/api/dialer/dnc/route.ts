@@ -8,9 +8,12 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   const auth = await requireDialerSession(request);
   if (auth.response) return auth.response;
+  const limit = Math.min(Math.max(Number(new URL(request.url).searchParams.get("limit") || 250), 1), 500);
   const entries = await sql`
-    SELECT d.*, u.display_name AS requested_by_name FROM dialer_dnc d
-    LEFT JOIN dialer_users u ON u.id = d.requested_by ORDER BY d.created_at DESC LIMIT 2000
+    SELECT d.id, d.phone_e164, d.reason, d.source, d.requested_by, d.created_at,
+      u.display_name AS requested_by_name
+    FROM dialer_dnc d
+    LEFT JOIN dialer_users u ON u.id = d.requested_by ORDER BY d.created_at DESC LIMIT ${limit}
   `;
   return NextResponse.json({ entries });
 }
@@ -42,4 +45,3 @@ export async function DELETE(request: Request) {
   await sql`UPDATE dialer_leads SET do_not_call = FALSE, status = 'to_call', disposition = NULL WHERE phone_e164 = ${phone}`;
   return NextResponse.json({ success: true });
 }
-

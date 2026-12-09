@@ -103,8 +103,7 @@ export async function claimLead(input: { userId: string; role: string; leadId: s
 export async function refreshLeadReservation(input: { userId: string; leadId: string }) {
   const rows = await sql`
     UPDATE dialer_leads SET
-      reservation_expires_at = CURRENT_TIMESTAMP + (${RESERVATION_MINUTES} * INTERVAL '1 minute'),
-      updated_at = CURRENT_TIMESTAMP
+      reservation_expires_at = CURRENT_TIMESTAMP + (${RESERVATION_MINUTES} * INTERVAL '1 minute')
     WHERE id = ${input.leadId} AND reserved_by = ${input.userId}
     RETURNING id
   `;

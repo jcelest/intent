@@ -15,7 +15,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
   if (!leads[0]) return NextResponse.json({ error: "Lead not found." }, { status: 404 });
   const [calls, tasks, activities] = await Promise.all([
     sql`SELECT c.*, u.display_name AS user_name FROM dialer_calls c LEFT JOIN dialer_users u ON u.id = c.user_id WHERE c.lead_id = ${params.id} ORDER BY c.started_at DESC LIMIT 100`,
-    sql`SELECT * FROM dialer_tasks WHERE lead_id = ${params.id} ORDER BY created_at DESC`,
+    sql`SELECT * FROM dialer_tasks WHERE lead_id = ${params.id} ORDER BY created_at DESC LIMIT 100`,
     sql`SELECT a.*, u.display_name AS user_name FROM dialer_activities a LEFT JOIN dialer_users u ON u.id = a.user_id WHERE a.lead_id = ${params.id} ORDER BY a.created_at DESC LIMIT 100`,
   ]);
   return NextResponse.json({ lead: leads[0], calls, tasks, activities });

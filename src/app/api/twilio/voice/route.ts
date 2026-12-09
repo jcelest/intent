@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { leadIsCallable } from "@/lib/dialer";
+import { isDialerRecordingEnabled } from "@/lib/dialer-economy";
 import { claimLead, releaseLeadReservation } from "@/lib/dialer-queue";
 import { sql } from "@/lib/db";
 import { absoluteCallbackUrl, assertTwilioConfigured, twilio, validateTwilioWebhook } from "@/lib/twilio-server";
@@ -60,7 +61,7 @@ export async function POST(request: Request) {
     `;
     const settingRows = await sql`SELECT value FROM dialer_settings WHERE key = 'twilio' LIMIT 1`;
     const setting = (settingRows[0]?.value || {}) as { recordingEnabled?: boolean };
-    const isRecordingEnabled = setting.recordingEnabled !== false;
+    const isRecordingEnabled = isDialerRecordingEnabled(setting);
     const callback = absoluteCallbackUrl(request, `/api/twilio/status?callId=${encodeURIComponent(callId)}`);
     const dial = response.dial({
       callerId: config.phoneNumber,

@@ -3,8 +3,16 @@
 import type { Call as VoiceCall, Device as VoiceDevice } from "@twilio/voice-sdk";
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { dialerLeadListUrl } from "@/lib/dialer-lead-query";
+import { DIALER_LEAD_PAGE_SIZE, dialerLeadListUrl } from "@/lib/dialer-lead-query";
 import { sortLeadsByLastCall, type LastCallSortDirection } from "@/lib/dialer-lead-sort";
+import {
+  DIALER_FULL_SYNC_DEDUPE_MS,
+  DIALER_SYNC_INTERVAL_MS,
+  dialerSyncFingerprint,
+  shouldRunDialerBackgroundSync,
+  type DialerSyncSnapshot,
+} from "@/lib/dialer-sync";
+import { ECONOMY_STATUS_POLL_MS, isDialerRecordingEnabled, isEconomyIncomingCall } from "@/lib/dialer-economy";
 import { Logo } from "@/components/ui/logo";
 
 type Row = Record<string, unknown>;
@@ -12,6 +20,7 @@ type View = "dashboard" | "leads" | "calls" | "tasks" | "sequences" | "pipeline"
 type CallPhase = "idle" | "connecting" | "ringing" | "open" | "completed" | "error";
 type DialSessionState = "idle" | "running" | "paused";
 type VoiceReadiness = "idle" | "preparing" | "ready" | "offline" | "blocked";
+type LeadPageResponse = { leads: Row[]; page: { limit: number; offset: number; hasMore: boolean } };
 type WakeLockSentinelLike = {
   released: boolean;
   release: () => Promise<void>;
@@ -76,12 +85,14 @@ function readableError(cause: unknown, fallback: string) {
 
 function notifyDialerSync() {
   try {
+    let broadcast = false;
     if (typeof window !== "undefined" && "BroadcastChannel" in window) {
       const bc = new BroadcastChannel("intent_dialer_sync");
       bc.postMessage("refresh");
       bc.close();
+      broadcast = true;
     }
-    if (typeof window !== "undefined" && window.localStorage) {
+    if (!broadcast && typeof window !== "undefined" && window.localStorage) {
       window.localStorage.setItem("intent_dialer_sync_ping", String(Date.now()));
     }
   } catch {}
@@ -101,6 +112,9 @@ function getBusinessOwner(lead: Row | null | undefined): string {
   const last = text(lead, "last_name").trim();
   const combined = `${first} ${last}`.trim();
   if (combined) return combined;
+
+  const projectedOwner = text(lead, "business_owner").trim();
+  if (projectedOwner) return projectedOwner;
 
   const meta = (lead.metadata || {}) as Record<string, unknown>;
   const fromMeta = text(meta, "owner_name")
@@ -450,6 +464,8 @@ export function DialerWorkspace() {
   const [dnc, setDnc] = useState<Row[]>([]);
   const [settings, setSettings] = useState<Row>({});
   const [lists, setLists] = useState<Row[]>([]);
+  const [leadHasMore, setLeadHasMore] = useState(false);
+  const [loadingMoreLeads, setLoadingMoreLeads] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
@@ -479,12 +495,19 @@ export function DialerWorkspace() {
   const devicePromiseRef = useRef<Promise<VoiceDevice> | null>(null);
   const callRef = useRef<VoiceCall | null>(null);
   const activeLeadRef = useRef<Row | null>(null);
+  const activeCallIdRef = useRef<string | null>(null);
+  const economyIncomingHandlerRef = useRef<(call: VoiceCall) => boolean>(() => false);
   const autoDialRef = useRef(false);
   const dialSessionStateRef = useRef<DialSessionState>("idle");
   const voicePreparedRef = useRef(false);
   const deviceErrorRef = useRef("");
   const voiceEnabledRef = useRef(false);
   const placingCallRef = useRef(false);
+  const syncSnapshotRef = useRef<DialerSyncSnapshot | null>(null);
+  const syncRequestRef = useRef<Promise<void> | null>(null);
+  const fullSyncInFlightRef = useRef(false);
+  const lastFullSyncAtRef = useRef(0);
+  const lastActivityAtRef = useRef(Date.now());
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const pausedForBackgroundRef = useRef(false);
   const placeCallRef = useRef<(lead: Row) => Promise<void>>(async () => undefined);
@@ -493,74 +516,143 @@ export function DialerWorkspace() {
   const refresh = useCallback(async () => {
     setError("");
     try {
-      const [overviewData, leadsData, settingsData, listsData] = await Promise.all([
+      const [overviewData, leadsData, settingsData, listsData, syncData] = await Promise.all([
         api<Row>("/api/dialer/overview"),
-        api<{ leads: Row[] }>(leadsRequestUrl),
+        api<LeadPageResponse>(leadsRequestUrl),
         api<Row>("/api/dialer/settings"),
         api<{ lists: Row[] }>("/api/dialer/lists"),
+        api<DialerSyncSnapshot>("/api/dialer/sync"),
       ]);
       setOverview(overviewData);
       setLeads(leadsData.leads);
+      setLeadHasMore(leadsData.page.hasMore);
       setSettings(settingsData);
       setLists(listsData.lists);
-      const extras = await Promise.all([
-        api<{ calls: Row[] }>("/api/dialer/calls?limit=500"),
-        api<{ tasks: Row[] }>("/api/dialer/tasks?status=all"),
-        api<{ sequences: Row[] }>("/api/dialer/sequences"),
-        api<{ entries: Row[] }>("/api/dialer/dnc"),
-      ]);
-      setCalls(extras[0].calls); setTasks(extras[1].tasks); setSequences(extras[2].sequences); setDnc(extras[3].entries);
+      syncSnapshotRef.current = syncData;
+      lastFullSyncAtRef.current = Date.now();
+      const viewRequests: Promise<void>[] = [];
+      if (view === "calls") {
+        viewRequests.push(api<{ calls: Row[] }>("/api/dialer/calls?limit=200").then((data) => { setCalls(data.calls); }));
+      }
+      if (view === "tasks") {
+        viewRequests.push(api<{ tasks: Row[] }>("/api/dialer/tasks?status=all&limit=200").then((data) => { setTasks(data.tasks); }));
+      }
+      if (view === "sequences") {
+        viewRequests.push(api<{ sequences: Row[] }>("/api/dialer/sequences").then((data) => { setSequences(data.sequences); }));
+      }
+      if (view === "dnc") {
+        viewRequests.push(api<{ entries: Row[] }>("/api/dialer/dnc?limit=500").then((data) => { setDnc(data.entries); }));
+      }
+      await Promise.all(viewRequests);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load the dialer.");
     } finally { setLoading(false); }
-  }, [leadsRequestUrl]);
+  }, [leadsRequestUrl, view]);
 
-  const silentSync = useCallback(async () => {
+  const silentSync = useCallback(async (input: { leads: boolean; overview: boolean }) => {
+    if (!input.leads && !input.overview) return;
+    const now = Date.now();
+    if (fullSyncInFlightRef.current || now - lastFullSyncAtRef.current < DIALER_FULL_SYNC_DEDUPE_MS) return;
+    fullSyncInFlightRef.current = true;
     try {
       const [overviewData, leadsData] = await Promise.all([
-        api<Row>("/api/dialer/overview"),
-        api<{ leads: Row[] }>(leadsRequestUrl),
+        input.overview ? api<Row>("/api/dialer/overview?compact=true") : Promise.resolve(null),
+        input.leads ? api<LeadPageResponse>(leadsRequestUrl) : Promise.resolve(null),
       ]);
-      setOverview((prev) => ({ ...prev, ...overviewData }));
-      setLeads((prev) => {
-        const prevKey = prev.map((l) => `${text(l, "id")}:${text(l, "assigned_user_id")}:${text(l, "status")}:${l.archived}`).join(";");
-        const nextKey = leadsData.leads.map((l) => `${text(l, "id")}:${text(l, "assigned_user_id")}:${text(l, "status")}:${l.archived}`).join(";");
-        return prevKey === nextKey ? prev : leadsData.leads;
-      });
+      if (overviewData) setOverview((prev) => ({ ...prev, ...overviewData }));
+      if (leadsData) {
+        setLeads(leadsData.leads);
+        setLeadHasMore(leadsData.page.hasMore);
+      }
+    } finally {
+      lastFullSyncAtRef.current = Date.now();
+      fullSyncInFlightRef.current = false;
+    }
+  }, [leadsRequestUrl]);
+
+  const checkForUpdates = useCallback(async () => {
+    if (Date.now() - lastFullSyncAtRef.current < DIALER_FULL_SYNC_DEDUPE_MS) return;
+    if (syncRequestRef.current) return syncRequestRef.current;
+    const request = (async () => {
+    try {
+      const syncData = await api<DialerSyncSnapshot>("/api/dialer/sync");
+      const previous = syncSnapshotRef.current;
+      if (previous && dialerSyncFingerprint(previous) !== dialerSyncFingerprint(syncData)) {
+        await silentSync({
+          leads: previous.totalLeads !== syncData.totalLeads || previous.leadRevision !== syncData.leadRevision,
+          overview: previous.overviewRevision !== syncData.overviewRevision,
+        });
+      }
+      syncSnapshotRef.current = syncData;
     } catch {
       // background polling fails silently
     }
-  }, [leadsRequestUrl]);
+    })();
+    syncRequestRef.current = request;
+    try {
+      await request;
+    } finally {
+      syncRequestRef.current = null;
+    }
+  }, [silentSync]);
+
+  const loadMoreLeads = useCallback(async () => {
+    if (!leadHasMore || loadingMoreLeads) return;
+    setLoadingMoreLeads(true);
+    try {
+      const next = await api<LeadPageResponse>(
+        dialerLeadListUrl(statusFilter, DIALER_LEAD_PAGE_SIZE, leads.length),
+      );
+      setLeads((current) => {
+        const knownIds = new Set(current.map((lead) => text(lead, "id")));
+        return [...current, ...next.leads.filter((lead) => !knownIds.has(text(lead, "id")))];
+      });
+      setLeadHasMore(next.page.hasMore);
+    } catch (cause) {
+      setToast(cause instanceof Error ? cause.message : "Unable to load more leads.");
+    } finally {
+      setLoadingMoreLeads(false);
+    }
+  }, [leadHasMore, leads.length, loadingMoreLeads, statusFilter]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
   useEffect(() => {
     const interval = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "visible") {
-        void silentSync();
+      if (typeof document !== "undefined" && shouldRunDialerBackgroundSync({
+        now: Date.now(),
+        lastActivityAt: lastActivityAtRef.current,
+        visible: document.visibilityState === "visible",
+        focused: document.hasFocus(),
+      })) {
+        void checkForUpdates();
       }
-    }, 6000);
+    }, DIALER_SYNC_INTERVAL_MS);
 
     const onVisible = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") {
-        void silentSync();
+        lastActivityAtRef.current = Date.now();
+        void checkForUpdates();
       }
     };
+    const onActivity = () => { lastActivityAtRef.current = Date.now(); };
     window.addEventListener("focus", onVisible);
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pointerdown", onActivity, { passive: true });
+    window.addEventListener("keydown", onActivity);
 
     let bc: BroadcastChannel | null = null;
     try {
       if (typeof window !== "undefined" && "BroadcastChannel" in window) {
         bc = new BroadcastChannel("intent_dialer_sync");
         bc.onmessage = (ev) => {
-          if (ev.data === "refresh") void silentSync();
+          if (ev.data === "refresh") void checkForUpdates();
         };
       }
     } catch {}
 
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key === "intent_dialer_sync_ping") void silentSync();
+      if (ev.key === "intent_dialer_sync_ping") void checkForUpdates();
     };
     window.addEventListener("storage", onStorage);
 
@@ -568,10 +660,12 @@ export function DialerWorkspace() {
       clearInterval(interval);
       window.removeEventListener("focus", onVisible);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pointerdown", onActivity);
+      window.removeEventListener("keydown", onActivity);
       window.removeEventListener("storage", onStorage);
       bc?.close();
     };
-  }, [silentSync]);
+  }, [checkForUpdates]);
 
   useEffect(() => {
     if (!toast) return;
@@ -580,6 +674,7 @@ export function DialerWorkspace() {
   }, [toast]);
 
   useEffect(() => { activeLeadRef.current = activeLead; }, [activeLead]);
+  useEffect(() => { activeCallIdRef.current = activeCallId; }, [activeCallId]);
   useEffect(() => { autoDialRef.current = autoDial; }, [autoDial]);
   useEffect(() => { dialSessionStateRef.current = dialSessionState; }, [dialSessionState]);
 
@@ -662,7 +757,13 @@ export function DialerWorkspace() {
       if (!Device.isSupported) throw new Error("This browser cannot place web calls. Update Chrome or Safari and try again.");
       const device = new Device(tokenData.token, { closeProtection: true });
       deviceErrorRef.current = "";
-      device.on("incoming", (call) => setIncomingCall(call));
+      device.on("incoming", (call) => {
+        if (call.customParameters.get("economy") === "true") {
+          if (!economyIncomingHandlerRef.current(call)) call.reject();
+          return;
+        }
+        setIncomingCall(call);
+      });
       device.on("registered", () => {
         voicePreparedRef.current = true;
         setVoiceReadiness("ready");
@@ -801,9 +902,9 @@ export function DialerWorkspace() {
       }
       if (pausedForBackgroundRef.current) {
         pausedForBackgroundRef.current = false;
-        setToast(callRef.current ? "Call is still active. Keep this tab open; dialing will remain paused afterward." : "Power dialing paused because the app went to the background.");
+        setToast(callRef.current || activeCallIdRef.current ? "Call is still active. Keep this tab open; dialing will remain paused afterward." : "Power dialing paused because the app went to the background.");
       }
-      if (callRef.current || dialSessionStateRef.current === "running") void requestWakeLock();
+      if (callRef.current || activeCallIdRef.current || dialSessionStateRef.current === "running") void requestWakeLock();
     };
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);
@@ -816,7 +917,7 @@ export function DialerWorkspace() {
   }, [releaseWakeLock]);
 
   const advanceToNextLead = useCallback(async (excludeLeadId?: string | null) => {
-    if (callRef.current) return;
+    if (callRef.current || activeCallIdRef.current) return;
     try {
       const result = await api<{ lead: Row | null }>("/api/dialer/queue", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -860,14 +961,62 @@ export function DialerWorkspace() {
     }
   }, []);
 
+  const bindActiveVoiceCall = useCallback((call: VoiceCall, localCallId: string) => {
+    callRef.current = call;
+    let finished = false;
+    call.on("ringing", () => setCallPhase("ringing"));
+    call.on("accept", () => setCallPhase("open"));
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      callRef.current = null;
+      setCallPhase("completed");
+      if (dialSessionStateRef.current !== "running") void releaseWakeLock();
+      void reconcileAutomaticOutcome(localCallId);
+    };
+    call.on("disconnect", finish);
+    call.on("cancel", finish);
+    call.on("reject", finish);
+    call.on("error", (event) => {
+      if (finished) return;
+      finished = true;
+      callRef.current = null;
+      const message = event.message || "Call failed.";
+      setCallError(message);
+      setToast(message);
+      setCallPhase("error");
+      setDisposition("failed");
+      if (dialSessionStateRef.current !== "running") void releaseWakeLock();
+    });
+  }, [reconcileAutomaticOutcome, releaseWakeLock]);
+
+  const handleEconomyIncomingCall = useCallback((call: VoiceCall) => {
+    const localCallId = activeCallIdRef.current;
+    if (!localCallId || callRef.current || !isEconomyIncomingCall(call.customParameters, localCallId)) return false;
+    bindActiveVoiceCall(call, localCallId);
+    try {
+      call.accept();
+      return true;
+    } catch (cause) {
+      callRef.current = null;
+      const message = readableError(cause, "Unable to connect the answered call.");
+      setCallError(message);
+      setToast(message);
+      setCallPhase("error");
+      setDisposition("failed");
+      return false;
+    }
+  }, [bindActiveVoiceCall]);
+  economyIncomingHandlerRef.current = handleEconomyIncomingCall;
+
   const placeCall = useCallback(async (lead: Row) => {
-    if (callRef.current || activeLeadRef.current || placingCallRef.current) return;
+    if (callRef.current || activeCallIdRef.current || activeLeadRef.current || placingCallRef.current) return;
     placingCallRef.current = true;
     const requestedLeadId = text(lead, "id");
     let claimedLead = lead;
     let hasReservation = false;
     try {
-      const device = await prepareMobileCalling();
+      await prepareMobileCalling();
       await requestWakeLock();
       const claimed = await api<{ lead: Row }>("/api/dialer/queue", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -879,31 +1028,15 @@ export function DialerWorkspace() {
       setActiveLead(claimedLead); setCallError(""); setCallNotes(""); setCallbackAt(""); setDisposition("contacted");
       setCallPhase("connecting");
       const localCallId = crypto.randomUUID();
+      activeCallIdRef.current = localCallId;
       setActiveCallId(localCallId);
-      const call = await device.connect({ params: { leadId: text(claimedLead, "id"), dialerCallId: localCallId } });
-      callRef.current = call;
-      placingCallRef.current = false;
-      let finished = false;
-      call.on("ringing", () => setCallPhase("ringing"));
-      call.on("accept", () => setCallPhase("open"));
-      const finish = () => {
-        if (finished) return;
-        finished = true;
-        callRef.current = null;
-        setCallPhase("completed");
-        if (dialSessionStateRef.current !== "running") void releaseWakeLock();
-        void reconcileAutomaticOutcome(localCallId);
-      };
-      call.on("disconnect", finish); call.on("cancel", finish); call.on("reject", finish);
-      call.on("error", (event) => {
-        if (finished) return;
-        finished = true;
-        callRef.current = null;
-        const message = event.message || "Call failed.";
-        setCallError(message); setToast(message); setCallPhase("error");
-        setDisposition("failed");
-        if (dialSessionStateRef.current !== "running") void releaseWakeLock();
+      await api("/api/dialer/economy-call", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId: text(claimedLead, "id"), callId: localCallId }),
       });
+      placingCallRef.current = false;
+      if (!callRef.current) setCallPhase("ringing");
     } catch (cause) {
       placingCallRef.current = false;
       activeLeadRef.current = hasReservation ? claimedLead : null;
@@ -920,8 +1053,36 @@ export function DialerWorkspace() {
         void releaseWakeLock();
       }
     }
-  }, [prepareMobileCalling, reconcileAutomaticOutcome, releaseWakeLock, requestWakeLock]);
+  }, [prepareMobileCalling, releaseWakeLock, requestWakeLock]);
   placeCallRef.current = placeCall;
+
+  useEffect(() => {
+    if (!activeCallId || !["connecting", "ringing"].includes(callPhase)) return;
+    let stopped = false;
+    const poll = async () => {
+      if (stopped || callRef.current) return;
+      try {
+        const result = await api<{ call: Row }>(`/api/dialer/economy-call?callId=${encodeURIComponent(activeCallId)}`);
+        const status = text(result.call, "status");
+        const automaticDisposition = text(result.call, "disposition");
+        if (["queued", "initiated", "ringing"].includes(status)) setCallPhase("ringing");
+        if (["no_answer", "busy", "failed"].includes(automaticDisposition)) {
+          stopped = true;
+          setDisposition(automaticDisposition);
+          setCallPhase(status === "failed" ? "error" : "completed");
+          setToast(`${STATUS_LABELS[automaticDisposition]} — save the outcome to dial the next lead`);
+          if (dialSessionStateRef.current !== "running") void releaseWakeLock();
+        }
+      } catch {
+        // The browser phone remains registered while transient status checks retry.
+      }
+    };
+    const timer = window.setInterval(() => void poll(), ECONOMY_STATUS_POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [activeCallId, callPhase, releaseWakeLock]);
 
   useEffect(() => {
     if (!activeLead || !["connecting", "ringing", "open", "completed", "error"].includes(callPhase)) return;
@@ -953,11 +1114,32 @@ export function DialerWorkspace() {
   const pausePowerDial = useCallback(() => {
     dialSessionStateRef.current = "paused"; autoDialRef.current = false;
     setDialSessionState("paused"); setAutoDial(false);
-    setToast(callRef.current ? "Dialing will pause after this call" : "Power dialing paused");
-    if (!callRef.current) void releaseWakeLock();
+    setToast(callRef.current || activeCallIdRef.current ? "Dialing will pause after this call" : "Power dialing paused");
+    if (!callRef.current && !activeCallIdRef.current) void releaseWakeLock();
   }, [releaseWakeLock]);
 
-  const endCall = () => callRef.current?.disconnect();
+  const endCall = () => {
+    if (callRef.current) {
+      callRef.current.disconnect();
+      return;
+    }
+    const callId = activeCallIdRef.current;
+    if (!callId) return;
+    void api("/api/dialer/economy-call", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ callId }),
+    }).then(() => {
+      setDisposition("no_answer");
+      setCallPhase("completed");
+      setToast("Call canceled — save the outcome when ready");
+      if (dialSessionStateRef.current !== "running") void releaseWakeLock();
+    }).catch((cause) => {
+      const message = cause instanceof Error ? cause.message : "Unable to cancel the call.";
+      setCallError(message);
+      setToast(message);
+    });
+  };
 
   const sendDigit = (digit: string) => {
     if (!callRef.current || callPhase !== "open") return;
@@ -974,6 +1156,7 @@ export function DialerWorkspace() {
       });
       setToast("Outcome saved");
       activeLeadRef.current = null;
+      activeCallIdRef.current = null;
       setActiveLead(null); setActiveCallId(null); setCallPhase("idle");
       await refresh();
       if (reserveNext && result.nextLead) setTimeout(() => void placeCallRef.current(result.nextLead as Row), 450);
@@ -1088,7 +1271,7 @@ export function DialerWorkspace() {
         )}
         <main className="mx-auto min-w-0 max-w-[1500px] overflow-x-hidden px-4 pb-24 pt-5 sm:px-6 sm:pt-7 lg:px-8 lg:pb-10">
           {view === "dashboard" && <Dashboard counts={counts} metrics={metrics} recentCalls={(overview.recentCalls || []) as Row[]} conversations={(overview.conversations || []) as Row[]} outcomeBreakdown={(overview.outcomeBreakdown || []) as Row[]} tasks={(overview.tasks || []) as Row[]} repStats={(overview.repStats || []) as Row[]} onNavigate={navigate} onOpenDialpad={() => setModal("dialpad")} />}
-          {view === "leads" && <ResponsiveLeadsView leads={visibleLeads} allLeads={leads} counts={counts} users={users} lists={lists} statusFilter={statusFilter} setStatusFilter={setStatusFilter} assigneeFilter={assigneeFilter} setAssigneeFilter={setAssigneeFilter} currentUser={currentUser} setterLeadStats={(overview.setterLeadStats || []) as Row[]} search={search} setSearch={setSearch} selectedIds={selectedIds} setSelectedIds={setSelectedIds} onDial={placeCall} dialSessionState={dialSessionState} voiceReadiness={voiceReadiness} voiceReadinessMessage={voiceReadinessMessage} isOnline={isOnline} wakeLockActive={wakeLockActive} onPrepareCalling={handlePrepareCalling} onStartPowerDial={startPowerDial} onPausePowerDial={pausePowerDial} onOpenDialpad={() => setModal("dialpad")} onOpenGuardrails={() => setModal("guardrails")} onAdd={() => setModal("lead")} onImport={() => setModal("import")} onRefresh={refresh} onRequestDeleteLead={(id, name) => setConfirmDelete({ type: "single", id, name })} onRequestDeleteBulk={() => setConfirmDelete({ type: "bulk", count: selectedIds.length })} onNotify={(msg) => setToast(msg)} />}
+          {view === "leads" && <ResponsiveLeadsView leads={visibleLeads} allLeads={leads} counts={counts} users={users} lists={lists} statusFilter={statusFilter} setStatusFilter={setStatusFilter} assigneeFilter={assigneeFilter} setAssigneeFilter={setAssigneeFilter} currentUser={currentUser} setterLeadStats={(overview.setterLeadStats || []) as Row[]} search={search} setSearch={setSearch} selectedIds={selectedIds} setSelectedIds={setSelectedIds} onDial={placeCall} dialSessionState={dialSessionState} voiceReadiness={voiceReadiness} voiceReadinessMessage={voiceReadinessMessage} isOnline={isOnline} wakeLockActive={wakeLockActive} onPrepareCalling={handlePrepareCalling} onStartPowerDial={startPowerDial} onPausePowerDial={pausePowerDial} onOpenDialpad={() => setModal("dialpad")} onOpenGuardrails={() => setModal("guardrails")} onAdd={() => setModal("lead")} onImport={() => setModal("import")} onRefresh={refresh} hasMore={leadHasMore} loadingMore={loadingMoreLeads} onLoadMore={() => void loadMoreLeads()} onRequestDeleteLead={(id, name) => setConfirmDelete({ type: "single", id, name })} onRequestDeleteBulk={() => setConfirmDelete({ type: "bulk", count: selectedIds.length })} onNotify={(msg) => setToast(msg)} />}
           {view === "calls" && <ResponsiveCallsView calls={calls} users={users} onRefresh={refresh} onOpenDialpad={() => setModal("dialpad")} onNotify={(msg) => setToast(msg)} />}
           {view === "tasks" && <TasksView tasks={tasks} onCreate={() => setModal("task")} onRefresh={refresh} />}
           {view === "sequences" && <SequencesView sequences={sequences} onRefresh={refresh} />}
@@ -1136,7 +1319,7 @@ export function DialerWorkspace() {
       {modal === "dialpad" && <ManualDialModal onClose={() => setModal(null)} onPrepare={prepareMobileCalling} onDial={(lead) => { setModal(null); void refresh(); void placeCall(lead); }} />}
       {modal === "guardrails" && <GuardrailsModal workspace={workspace} onClose={() => setModal(null)} onRefresh={refresh} onNotify={(msg) => setToast(msg)} />}
       {activeLead && <CallDock lead={activeLead} phase={callPhase} error={callError} disposition={disposition} setDisposition={setDisposition} notes={callNotes} setNotes={setCallNotes} callbackAt={callbackAt} setCallbackAt={setCallbackAt} autoDial={autoDial} setAutoDial={(value) => { autoDialRef.current = value; dialSessionStateRef.current = value ? "running" : "paused"; setAutoDial(value); setDialSessionState(value ? "running" : "paused"); }} onEnd={endCall} onSendDigit={sendDigit} onSave={saveDisposition} onClose={() => {
-        const hadActiveCall = Boolean(callRef.current);
+        const hadActiveCall = Boolean(callRef.current || activeCallIdRef.current);
         const enteredNotes = callNotes.trim();
         const currentLeadId = text(activeLead, "id");
         const currentCallId = activeCallId;
@@ -1169,6 +1352,7 @@ export function DialerWorkspace() {
         }
 
         activeLeadRef.current = null;
+        activeCallIdRef.current = null;
         setActiveLead(null);
         setActiveCallId(null);
         setCallPhase("idle");
@@ -1356,6 +1540,9 @@ type LeadsViewProps = {
   onAdd: () => void;
   onImport: () => void;
   onRefresh: () => Promise<void>;
+  hasMore: boolean;
+  loadingMore: boolean;
+  onLoadMore: () => void;
   onRequestDeleteLead?: (id: string, name: string) => void;
   onRequestDeleteBulk?: () => void;
   onNotify?: (msg: string) => void;
@@ -1473,7 +1660,7 @@ function LeadSelectionCheckbox({
 }
 
 function ResponsiveLeadsView(props: LeadsViewProps) {
-  const { leads, allLeads, counts, users, lists, statusFilter, setStatusFilter, assigneeFilter = "all", setAssigneeFilter, currentUser, setterLeadStats = [], search, setSearch, selectedIds, setSelectedIds, onDial, dialSessionState, voiceReadiness, voiceReadinessMessage, isOnline, wakeLockActive, onPrepareCalling, onStartPowerDial, onPausePowerDial, onOpenDialpad, onAdd, onImport, onRefresh, onRequestDeleteLead, onRequestDeleteBulk, onNotify } = props;
+  const { leads, allLeads, counts, users, lists, statusFilter, setStatusFilter, assigneeFilter = "all", setAssigneeFilter, currentUser, setterLeadStats = [], search, setSearch, selectedIds, setSelectedIds, onDial, dialSessionState, voiceReadiness, voiceReadinessMessage, isOnline, wakeLockActive, onPrepareCalling, onStartPowerDial, onPausePowerDial, onOpenDialpad, onAdd, onImport, onRefresh, hasMore, loadingMore, onLoadMore, onRequestDeleteLead, onRequestDeleteBulk, onNotify } = props;
   const [assigning, setAssigning] = useState(false);
   const currentUserId = text(currentUser, "id");
   const isOwner = text(currentUser, "role") === "owner";
@@ -1830,13 +2017,14 @@ function ResponsiveLeadsView(props: LeadsViewProps) {
             </article>
           );
         })}{!leads.length && <Empty message={allLeads.length ? "No leads match these filters." : "Import a CSV or add your first lead to begin."}/>}</div>
+        {hasMore && <div className="border-t border-[#e2e8f0] p-3"><button type="button" disabled={loadingMore} onClick={onLoadMore} className="min-h-11 w-full rounded-xl border border-[#b8d0e6] bg-[#edf5fc] px-4 text-sm font-bold text-[#1266c4] disabled:opacity-50">{loadingMore ? "Loading..." : `Load ${DIALER_LEAD_PAGE_SIZE} more leads`}</button></div>}
       </section>
     </div>
     <div className="hidden lg:block"><LeadsView {...props}/></div>
   </>;
 }
 
-function LeadsView({ leads, allLeads, counts, users, lists, statusFilter, setStatusFilter, assigneeFilter = "all", setAssigneeFilter, currentUser, setterLeadStats = [], search, setSearch, selectedIds, setSelectedIds, onDial, dialSessionState, voiceReadiness, voiceReadinessMessage, isOnline, wakeLockActive, onPrepareCalling, onStartPowerDial, onPausePowerDial, onOpenDialpad, onOpenGuardrails, onAdd, onImport, onRefresh, onRequestDeleteLead, onRequestDeleteBulk, onNotify }: LeadsViewProps) {
+function LeadsView({ leads, allLeads, counts, users, lists, statusFilter, setStatusFilter, assigneeFilter = "all", setAssigneeFilter, currentUser, setterLeadStats = [], search, setSearch, selectedIds, setSelectedIds, onDial, dialSessionState, voiceReadiness, voiceReadinessMessage, isOnline, wakeLockActive, onPrepareCalling, onStartPowerDial, onPausePowerDial, onOpenDialpad, onOpenGuardrails, onAdd, onImport, onRefresh, hasMore, loadingMore, onLoadMore, onRequestDeleteLead, onRequestDeleteBulk, onNotify }: LeadsViewProps) {
   const [assigning, setAssigning] = useState(false);
   const [lastCallSort, setLastCallSort] = useState<LastCallSortDirection | null>(null);
   const currentUserId = text(currentUser, "id");
@@ -2273,6 +2461,7 @@ function LeadsView({ leads, allLeads, counts, users, lists, statusFilter, setSta
           </tr>
         );
       })}{!leads.length && <tr><td colSpan={7}><Empty message={allLeads.length ? "No leads match these filters." : "Import a CSV or add your first lead to begin."}/></td></tr>}</tbody></table></div>
+      {hasMore && <div className="border-t border-[#e2e8f0] p-4 text-center"><button type="button" disabled={loadingMore} onClick={onLoadMore} className="rounded-lg border border-[#b8d0e6] bg-[#edf5fc] px-5 py-2.5 text-sm font-bold text-[#1266c4] disabled:opacity-50">{loadingMore ? "Loading..." : `Load ${DIALER_LEAD_PAGE_SIZE} more leads`}</button></div>}
     </section>
   </>;
 }
@@ -3198,7 +3387,7 @@ function SettingsView({ settings, currentUser, onCreateUser, onChangePassword, o
   const [settingsSection, setSettingsSection] = useState<"team" | "guardrails">("team");
 
   const toggleRecording = async () => {
-    const next = !Boolean(twilio.recordingEnabled !== false);
+    const next = !isDialerRecordingEnabled(twilio);
     try {
       await api("/api/dialer/settings", {
         method: "PATCH",
@@ -3238,8 +3427,8 @@ function SettingsView({ settings, currentUser, onCreateUser, onChangePassword, o
         </section>
         <section className="min-w-0 rounded-2xl border border-[#e2e8f0] bg-white p-4 shadow-xs sm:p-6">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-blue-100 text-[#1266c4]"><Icon name="mic" className="h-4 w-4"/></div><div className="min-w-0"><h2 className="font-semibold text-[#0f172a]">Call recording</h2><p className="text-xs leading-4 text-[#64748b]">{Boolean(twilio.recordingEnabled !== false) ? "Dual-channel recording active" : "Recording disabled"}</p></div></div>
-            {text(currentUser, "role") === "owner" && <button type="button" onClick={toggleRecording} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold transition ${Boolean(twilio.recordingEnabled !== false) ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>{Boolean(twilio.recordingEnabled !== false) ? "Enabled" : "Disabled"}</button>}
+            <div className="flex min-w-0 items-center gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-blue-100 text-[#1266c4]"><Icon name="mic" className="h-4 w-4"/></div><div className="min-w-0"><h2 className="font-semibold text-[#0f172a]">Call recording</h2><p className="text-xs leading-4 text-[#64748b]">{isDialerRecordingEnabled(twilio) ? "Dual-channel recording active" : "Recording disabled"}</p></div></div>
+            {text(currentUser, "role") === "owner" && <button type="button" onClick={toggleRecording} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold transition ${isDialerRecordingEnabled(twilio) ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>{isDialerRecordingEnabled(twilio) ? "Enabled" : "Disabled"}</button>}
           </div>
           <p className="mt-4 text-xs leading-relaxed text-[#64748b]">Dual-channel recording captures both sides of each call. Owner and setter can play, pause, and download recordings from Calls.</p>
           {text(twilio, "recordingUrl") && <div className="mt-4 min-w-0 rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-3 text-xs sm:p-4"><div className="font-semibold text-[#475569]">Recording status webhook URL</div><code className="mt-1 block max-w-full break-all rounded border border-[#e2e8f0] bg-white p-2 leading-5 text-[#1266c4]">{text(twilio, "recordingUrl")}</code></div>}
