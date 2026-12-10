@@ -18,7 +18,8 @@ test("background refreshes use the compact overview and never reload call histor
   const source = await readSource("../src/components/dialer/dialer-workspace.tsx");
   const silentSync = source.slice(source.indexOf("const silentSync"), source.indexOf("const checkForUpdates"));
 
-  assert.match(silentSync, /overview\?compact=true/);
+  assert.match(silentSync, /overviewRequestUrl/);
+  assert.match(silentSync, /compact=true/);
   assert.doesNotMatch(silentSync, /api\/dialer\/calls/);
   assert.doesNotMatch(silentSync, /api\/dialer\/tasks/);
   assert.doesNotMatch(source, /}, 6000\)/);

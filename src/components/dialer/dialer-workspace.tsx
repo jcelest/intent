@@ -3,6 +3,7 @@
 import type { Call as VoiceCall, Device as VoiceDevice } from "@twilio/voice-sdk";
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { dialerEasternDateValue } from "@/lib/dialer-analytics";
 import { DIALER_LEAD_PAGE_SIZE, dialerLeadListUrl } from "@/lib/dialer-lead-query";
 import { sortLeadsByLastCall, type LastCallSortDirection } from "@/lib/dialer-lead-sort";
 import {
@@ -169,6 +170,18 @@ function formatDate(value: unknown, withTime = true) {
   return new Intl.DateTimeFormat("en-US", withTime
     ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
     : { month: "short", day: "numeric", year: "numeric" }).format(date);
+}
+
+function analyticsDateLabel(value: string) {
+  const date = new Date(`${value}T12:00:00Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  }).format(date);
 }
 
 function localTime(lead: Row) {
@@ -457,6 +470,7 @@ export function DialerWorkspace() {
   const requestedView = searchParams.get("view") as View | null;
   const view: View = requestedView && [...VIEWS.map((item) => item.id), "dnc", "settings"].includes(requestedView) ? requestedView : "leads";
   const [overview, setOverview] = useState<Row>({});
+  const [analyticsDate, setAnalyticsDate] = useState(() => dialerEasternDateValue());
   const [leads, setLeads] = useState<Row[]>([]);
   const [calls, setCalls] = useState<Row[]>([]);
   const [tasks, setTasks] = useState<Row[]>([]);
@@ -517,12 +531,13 @@ export function DialerWorkspace() {
     0,
     assigneeFilter,
   );
+  const overviewRequestUrl = `/api/dialer/overview?date=${encodeURIComponent(analyticsDate)}`;
 
   const refresh = useCallback(async () => {
     setError("");
     try {
       const [overviewData, leadsData, settingsData, listsData, syncData] = await Promise.all([
-        api<Row>("/api/dialer/overview"),
+        api<Row>(overviewRequestUrl),
         api<LeadPageResponse>(leadsRequestUrl),
         api<Row>("/api/dialer/settings"),
         api<{ lists: Row[] }>("/api/dialer/lists"),
@@ -552,7 +567,7 @@ export function DialerWorkspace() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load the dialer.");
     } finally { setLoading(false); }
-  }, [leadsRequestUrl, view]);
+  }, [leadsRequestUrl, overviewRequestUrl, view]);
 
   const silentSync = useCallback(async (input: { leads: boolean; overview: boolean }) => {
     if (!input.leads && !input.overview) return;
@@ -561,7 +576,7 @@ export function DialerWorkspace() {
     fullSyncInFlightRef.current = true;
     try {
       const [overviewData, leadsData] = await Promise.all([
-        input.overview ? api<Row>("/api/dialer/overview?compact=true") : Promise.resolve(null),
+        input.overview ? api<Row>(`${overviewRequestUrl}&compact=true`) : Promise.resolve(null),
         input.leads ? api<LeadPageResponse>(leadsRequestUrl) : Promise.resolve(null),
       ]);
       if (overviewData) setOverview((prev) => ({ ...prev, ...overviewData }));
@@ -573,7 +588,7 @@ export function DialerWorkspace() {
       lastFullSyncAtRef.current = Date.now();
       fullSyncInFlightRef.current = false;
     }
-  }, [leadsRequestUrl]);
+  }, [leadsRequestUrl, overviewRequestUrl]);
 
   const checkForUpdates = useCallback(async () => {
     if (Date.now() - lastFullSyncAtRef.current < DIALER_FULL_SYNC_DEDUPE_MS) return;
@@ -1292,7 +1307,7 @@ export function DialerWorkspace() {
           </button>
         )}
         <main className="mx-auto min-w-0 max-w-[1500px] overflow-x-hidden px-4 pb-24 pt-5 sm:px-6 sm:pt-7 lg:px-8 lg:pb-10">
-          {view === "dashboard" && <Dashboard counts={counts} metrics={metrics} recentCalls={(overview.recentCalls || []) as Row[]} conversations={(overview.conversations || []) as Row[]} outcomeBreakdown={(overview.outcomeBreakdown || []) as Row[]} tasks={(overview.tasks || []) as Row[]} repStats={(overview.repStats || []) as Row[]} onNavigate={navigate} onOpenDialpad={() => setModal("dialpad")} />}
+          {view === "dashboard" && <Dashboard analyticsDate={analyticsDate} onAnalyticsDateChange={setAnalyticsDate} counts={counts} metrics={metrics} recentCalls={(overview.recentCalls || []) as Row[]} conversations={(overview.conversations || []) as Row[]} outcomeBreakdown={(overview.outcomeBreakdown || []) as Row[]} tasks={(overview.tasks || []) as Row[]} repStats={(overview.repStats || []) as Row[]} onNavigate={navigate} onOpenDialpad={() => setModal("dialpad")} />}
           {view === "leads" && <ResponsiveLeadsView leads={visibleLeads} allLeads={leads} counts={counts} users={users} lists={lists} statusFilter={statusFilter} setStatusFilter={setStatusFilter} assigneeFilter={assigneeFilter} setAssigneeFilter={setAssigneeFilter} currentUser={currentUser} setterLeadStats={(overview.setterLeadStats || []) as Row[]} search={search} setSearch={setSearch} selectedIds={selectedIds} setSelectedIds={setSelectedIds} onDial={placeCall} dialSessionState={dialSessionState} voiceReadiness={voiceReadiness} voiceReadinessMessage={voiceReadinessMessage} isOnline={isOnline} wakeLockActive={wakeLockActive} onPrepareCalling={handlePrepareCalling} onStartPowerDial={startPowerDial} onPausePowerDial={pausePowerDial} onOpenDialpad={() => setModal("dialpad")} onOpenGuardrails={() => setModal("guardrails")} onAdd={() => setModal("lead")} onImport={() => setModal("import")} onRefresh={refresh} hasMore={leadHasMore} loadingMore={loadingMoreLeads} onLoadMore={() => void loadMoreLeads()} onRequestDeleteLead={(id, name) => setConfirmDelete({ type: "single", id, name })} onRequestDeleteBulk={() => setConfirmDelete({ type: "bulk", count: selectedIds.length })} onNotify={(msg) => setToast(msg)} />}
           {view === "calls" && <ResponsiveCallsView calls={calls} users={users} onRefresh={refresh} onOpenDialpad={() => setModal("dialpad")} onNotify={(msg) => setToast(msg)} />}
           {view === "tasks" && <TasksView tasks={tasks} onCreate={() => setModal("task")} onRefresh={refresh} />}
@@ -1484,32 +1499,34 @@ function SecondaryButton({ children, onClick, type = "button", disabled = false 
   return <button type={type} onClick={onClick} disabled={disabled} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#d0dbe7] bg-white px-4 py-2.5 text-sm font-semibold text-[#1e293b] shadow-sm transition hover:border-[#1266c4] hover:bg-[#f8fbfe] hover:text-[#1266c4] active:scale-[.99] disabled:cursor-not-allowed disabled:opacity-50">{children}</button>;
 }
 
-function Dashboard({ counts, metrics, recentCalls, conversations, outcomeBreakdown, tasks, repStats, onNavigate, onOpenDialpad }: { counts: Row; metrics: Row; recentCalls: Row[]; conversations: Row[]; outcomeBreakdown: Row[]; tasks: Row[]; repStats: Row[]; onNavigate: (view: View) => void; onOpenDialpad: () => void }) {
+function Dashboard({ analyticsDate, onAnalyticsDateChange, counts, metrics, recentCalls, conversations, outcomeBreakdown, tasks, repStats, onNavigate, onOpenDialpad }: { analyticsDate: string; onAnalyticsDateChange: (value: string) => void; counts: Row; metrics: Row; recentCalls: Row[]; conversations: Row[]; outcomeBreakdown: Row[]; tasks: Row[]; repStats: Row[]; onNavigate: (view: View) => void; onOpenDialpad: () => void }) {
   const connected = number(metrics, "conversations_today");
   const total = number(metrics, "calls_today");
+  const isToday = analyticsDate === dialerEasternDateValue();
   return <>
-    <PageHeader eyebrow="Your workspace" title="Good calls start here" description="A live view of your team, queue, and follow-ups." action={<><SecondaryButton onClick={onOpenDialpad}><Icon name="dialpad"/>Keypad</SecondaryButton><PrimaryButton onClick={() => onNavigate("leads")}><Icon name="phone"/>Start dialing</PrimaryButton></>}/>
+    <PageHeader eyebrow="Your workspace" title="Good calls start here" description="A live view of your team, queue, and follow-ups." action={<><label className="flex min-h-11 items-center gap-2 rounded-xl border border-[#d0dbe7] bg-white px-3 text-xs font-semibold text-[#475569] shadow-sm"><span>Analytics date</span><input type="date" value={analyticsDate} max={dialerEasternDateValue()} onChange={(event) => onAnalyticsDateChange(event.target.value || dialerEasternDateValue())} className="bg-transparent font-bold text-[#0f172a] outline-none" /></label><SecondaryButton onClick={onOpenDialpad}><Icon name="dialpad"/>Keypad</SecondaryButton><PrimaryButton onClick={() => onNavigate("leads")}><Icon name="phone"/>Start dialing</PrimaryButton></>}/>
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       {[
-        ["Calls today", total, `${number(metrics, "calls_week")} this week`],
+        [isToday ? "Calls today" : "Calls that day", total, `${number(metrics, "calls_week")} in that week`],
         ["Conversations", connected, `${total ? Math.round(connected / total * 100) : 0}% conversation rate`],
-        ["Talk time", `${Math.floor(number(metrics, "talk_seconds_today") / 60)}m`, "Today across the team"],
+        ["Talk time", `${Math.floor(number(metrics, "talk_seconds_today") / 60)}m`, isToday ? "Today across the team" : analyticsDateLabel(analyticsDate)],
         ["Ready to call", number(counts, "to_call"), `${number(counts, "try_again")} to retry`],
       ].map(([label, value, sub]) => <div key={String(label)} className="rounded-2xl border border-[#e2e8f0] bg-white p-5 shadow-[0_4px_20px_rgba(18,59,112,.04)]"><div className="text-xs font-semibold uppercase tracking-[.12em] text-[#64748b]">{label}</div><div className="mt-3 text-3xl font-bold tracking-tight text-[#0f172a]">{value}</div><div className="mt-2 text-xs text-[#94a3b8]">{sub}</div></div>)}
     </div>
-    <DailyRecap metrics={metrics} conversations={conversations} outcomeBreakdown={outcomeBreakdown}/>
+    <DailyRecap analyticsDate={analyticsDate} metrics={metrics} conversations={conversations} outcomeBreakdown={outcomeBreakdown}/>
     <div className="mt-6 grid gap-6 xl:grid-cols-[1.5fr_1fr]">
-      <section className="overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white shadow-xs"><div className="flex items-center justify-between border-b border-[#e2e8f0] px-5 py-4"><h2 className="font-semibold text-[#0f172a]">Recent calls</h2><button onClick={() => onNavigate("calls")} className="text-xs font-semibold text-[#1266c4] hover:underline">View all</button></div><div className="divide-y divide-[#e2e8f0]">{recentCalls.length ? recentCalls.map((call) => <div key={text(call, "id")} className="flex items-center gap-3 px-5 py-3.5 hover:bg-[#f8fafc]"><Avatar name={leadName(call)}/><div className="min-w-0 flex-1"><div className="truncate text-sm font-semibold text-[#0f172a]">{leadName(call)}</div><div className="truncate text-xs text-[#64748b]">{text(call, "company")} · {text(call, "user_name") || "Unassigned"}</div></div><StatusBadge status={text(call, "disposition") || text(call, "status")}/><div className="hidden w-28 text-right text-xs text-[#94a3b8] sm:block">{formatDate(call.started_at)}</div></div>) : <Empty message="No calls yet. Start with your ready queue."/>}</div></section>
+      <section className="overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white shadow-xs"><div className="flex items-center justify-between border-b border-[#e2e8f0] px-5 py-4"><div><h2 className="font-semibold text-[#0f172a]">Calls for this date</h2><p className="mt-1 text-xs text-[#64748b]">{analyticsDateLabel(analyticsDate)}</p></div><button onClick={() => onNavigate("calls")} className="text-xs font-semibold text-[#1266c4] hover:underline">View all</button></div><div className="divide-y divide-[#e2e8f0]">{recentCalls.length ? recentCalls.map((call) => <div key={text(call, "id")} className="flex items-center gap-3 px-5 py-3.5 hover:bg-[#f8fafc]"><Avatar name={leadName(call)}/><div className="min-w-0 flex-1"><div className="truncate text-sm font-semibold text-[#0f172a]">{leadName(call)}</div><div className="truncate text-xs text-[#64748b]">{text(call, "company")} · {text(call, "user_name") || "Unassigned"}</div></div><StatusBadge status={text(call, "disposition") || text(call, "status")}/><div className="hidden w-28 text-right text-xs text-[#94a3b8] sm:block">{formatDate(call.started_at)}</div></div>) : <Empty message="No calls were recorded on this date."/>}</div></section>
       <div className="space-y-6">
         <section className="rounded-2xl border border-[#e2e8f0] bg-white shadow-xs"><div className="flex items-center justify-between border-b border-[#e2e8f0] px-5 py-4"><h2 className="font-semibold text-[#0f172a]">Upcoming tasks</h2><button onClick={() => onNavigate("tasks")} className="text-xs font-semibold text-[#1266c4] hover:underline">Open tasks</button></div><div className="divide-y divide-[#e2e8f0]">{tasks.slice(0, 5).map((task) => <div key={text(task, "id")} className="px-5 py-3.5 hover:bg-[#f8fafc]"><div className="text-sm font-semibold text-[#0f172a]">{text(task, "title")}</div><div className="mt-1 text-xs text-[#64748b]">{leadName(task)} · {formatDate(task.due_at)}</div></div>)}{!tasks.length && <Empty message="Nothing due right now."/>}</div></section>
-        <section className="rounded-2xl border border-[#e2e8f0] bg-white shadow-xs"><div className="border-b border-[#e2e8f0] px-5 py-4"><h2 className="font-semibold text-[#0f172a]">Team today</h2></div><div className="divide-y divide-[#e2e8f0]">{repStats.map((rep) => <div key={text(rep, "id")} className="flex items-center gap-3 px-5 py-3.5"><Avatar name={text(rep, "display_name")}/><div className="flex-1"><div className="text-sm font-semibold text-[#0f172a]">{text(rep, "display_name")}</div><div className="text-xs capitalize text-[#64748b]">{text(rep, "role")}</div></div><div className="text-right"><div className="text-sm font-bold text-[#0f172a]">{number(rep, "calls_today")}</div><div className="text-[10px] uppercase text-[#94a3b8]">calls</div></div></div>)}</div></section>
+        <section className="rounded-2xl border border-[#e2e8f0] bg-white shadow-xs"><div className="border-b border-[#e2e8f0] px-5 py-4"><h2 className="font-semibold text-[#0f172a]">Team activity</h2><p className="mt-1 text-xs text-[#64748b]">{analyticsDateLabel(analyticsDate)}</p></div><div className="divide-y divide-[#e2e8f0]">{repStats.map((rep) => <div key={text(rep, "id")} className="flex items-center gap-3 px-5 py-3.5"><Avatar name={text(rep, "display_name")}/><div className="flex-1"><div className="text-sm font-semibold text-[#0f172a]">{text(rep, "display_name")}</div><div className="text-xs capitalize text-[#64748b]">{text(rep, "role")}</div></div><div className="text-right"><div className="text-sm font-bold text-[#0f172a]">{number(rep, "calls_today")}</div><div className="text-[10px] uppercase text-[#94a3b8]">calls</div></div></div>)}</div></section>
       </div>
     </div>
   </>;
 }
 
-function DailyRecap({ metrics, conversations, outcomeBreakdown }: { metrics: Row; conversations: Row[]; outcomeBreakdown: Row[] }) {
+function DailyRecap({ analyticsDate, metrics, conversations, outcomeBreakdown }: { analyticsDate: string; metrics: Row; conversations: Row[]; outcomeBreakdown: Row[] }) {
   const talkMinutes = Math.round(number(metrics, "talk_seconds_today") / 60);
+  const isToday = analyticsDate === dialerEasternDateValue();
   const summary = [
     ["Dials", number(metrics, "calls_today")],
     ["Conversations", number(metrics, "conversations_today")],
@@ -1519,12 +1536,12 @@ function DailyRecap({ metrics, conversations, outcomeBreakdown }: { metrics: Row
   ];
   return <section className="mt-6 overflow-hidden rounded-3xl border border-[#d4e2ef] bg-white shadow-[0_12px_40px_rgba(18,102,196,.06)]">
     <div className="bg-gradient-to-br from-[#123b70] via-[#14579a] to-[#1266c4] px-5 py-6 text-white sm:px-7">
-      <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end"><div><div className="text-[10px] font-bold uppercase tracking-[.22em] text-[#c6e2fa]">Today&apos;s recap</div><h2 className="mt-2 text-2xl font-bold tracking-[-.035em]">Your day at a glance</h2><p className="mt-1 text-sm text-white/70">Live totals update as calls and outcomes are saved.</p></div><div className="text-xs font-semibold text-white/60">{new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric" }).format(new Date())}</div></div>
+      <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end"><div><div className="text-[10px] font-bold uppercase tracking-[.22em] text-[#c6e2fa]">{isToday ? "Today's recap" : "Daily recap"}</div><h2 className="mt-2 text-2xl font-bold tracking-[-.035em]">Your day at a glance</h2><p className="mt-1 text-sm text-white/70">Choose any previous date to review its calls and outcomes.</p></div><div className="text-xs font-semibold text-white/60">{analyticsDateLabel(analyticsDate)}</div></div>
       <div className="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-5">{summary.map(([label, value], index) => <div key={String(label)} className={`rounded-2xl border border-white/10 bg-white/[.07] p-4 ${index === 4 ? "col-span-2 sm:col-span-1" : ""}`}><div className="text-2xl font-bold tracking-tight">{value}</div><div className="mt-1 text-[10px] font-bold uppercase tracking-[.12em] text-white/60">{label}</div></div>)}</div>
     </div>
     <div className="grid lg:grid-cols-[1fr_280px]">
       <div className="border-b border-[#e2e8f0] lg:border-b-0 lg:border-r">
-        <div className="flex items-center justify-between px-5 py-4 sm:px-7"><div><h3 className="font-bold text-[#0f172a]">Who you talked to</h3><p className="mt-0.5 text-xs text-[#64748b]">Notes and open follow-ups from today</p></div><span className="rounded-full bg-[#e7f1fb] px-3 py-1 text-xs font-bold text-[#1266c4]">{conversations.length}</span></div>
+        <div className="flex items-center justify-between px-5 py-4 sm:px-7"><div><h3 className="font-bold text-[#0f172a]">Who you talked to</h3><p className="mt-0.5 text-xs text-[#64748b]">Notes and open follow-ups from the selected day</p></div><span className="rounded-full bg-[#e7f1fb] px-3 py-1 text-xs font-bold text-[#1266c4]">{conversations.length}</span></div>
         <div className="divide-y divide-[#e2e8f0]">{conversations.map((call) => <article key={text(call, "id")} className="px-5 py-4 sm:px-7 hover:bg-[#f8fafc]"><div className="flex items-start gap-3"><Avatar name={leadName(call)}/><div className="min-w-0 flex-1"><div className="flex flex-wrap items-start justify-between gap-2"><div><div className="text-sm font-bold text-[#0f172a]">{leadName(call)}</div><div className="mt-0.5 text-xs text-[#64748b]">{text(call, "company") || formatPhone(call.phone_e164)} · {text(call, "user_name") || "Unassigned"}</div></div><StatusBadge status={text(call, "disposition")}/></div>{(text(call, "notes") || text(call, "lead_notes")) && <div className="mt-3 rounded-xl bg-[#f1f5f9] px-3 py-2.5 text-xs leading-5 text-[#334155]"><span className="font-bold text-[#0f172a]">Note: </span>{text(call, "notes") || text(call, "lead_notes")}</div>}{text(call, "open_task_title") && <div className="mt-2 flex items-center gap-2 text-xs font-semibold text-violet-700"><Icon name="check" className="h-3.5 w-3.5"/><span>{text(call, "open_task_title")}{call.open_task_due_at ? ` · ${formatDate(call.open_task_due_at)}` : ""}</span></div>}</div></div></article>)}{!conversations.length && <Empty message="Conversations will appear here after you save contacted, interested, callback, appointment, or converted outcomes."/>}</div>
       </div>
       <aside className="bg-[#f8fafc] px-5 py-5 sm:px-7 lg:px-5"><h3 className="text-xs font-bold uppercase tracking-[.14em] text-[#64748b]">Outcome mix</h3><div className="mt-4 space-y-3">{outcomeBreakdown.map((item) => { const count = number(item, "count"); const total = Math.max(number(metrics, "calls_today"), 1); return <div key={text(item, "outcome")}><div className="mb-1.5 flex items-center justify-between gap-2"><StatusBadge status={text(item, "outcome")}/><span className="text-xs font-bold text-[#0f172a]">{count}</span></div><div className="h-1.5 overflow-hidden rounded-full bg-[#e2e8f0]"><div className="h-full rounded-full bg-[#1266c4]" style={{ width: `${Math.max(4, Math.round(count / total * 100))}%` }}/></div></div>; })}{!outcomeBreakdown.length && <p className="text-xs leading-5 text-[#94a3b8]">Outcome categories will fill in as calls are completed.</p>}</div></aside>
@@ -1716,6 +1733,7 @@ function ResponsiveLeadsView(props: LeadsViewProps) {
     try {
       const result = await api<{ updated: number }>("/api/dialer/leads", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: selectedIds, assignedUserId: userId || null }) });
       setSelectedIds([]);
+      setAssigneeFilter?.(userId || "unassigned");
       await onRefresh();
       notifyDialerSync();
       onNotify?.(`${result.updated} lead${result.updated === 1 ? "" : "s"} ${userId ? "assigned" : "unassigned"}`);
@@ -1756,6 +1774,7 @@ function ResponsiveLeadsView(props: LeadsViewProps) {
     try {
       const result = await api<{ updated: number }>("/api/dialer/leads", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: selectedIds, action: "unarchive" }) });
       setSelectedIds([]);
+      setStatusFilter("all");
       await onRefresh();
       notifyDialerSync();
       onNotify?.(`${result.updated} lead${result.updated === 1 ? "" : "s"} restored to main lead list`);
@@ -2079,6 +2098,7 @@ function LeadsView({ leads, allLeads, counts, users, lists, statusFilter, setSta
     try {
       const result = await api<{ updated: number }>("/api/dialer/leads", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: selectedIds, assignedUserId: userId || null }) });
       setSelectedIds([]);
+      setAssigneeFilter?.(userId || "unassigned");
       await onRefresh();
       notifyDialerSync();
       onNotify?.(`${result.updated} lead${result.updated === 1 ? "" : "s"} ${userId ? "assigned" : "unassigned"}`);
@@ -2119,6 +2139,7 @@ function LeadsView({ leads, allLeads, counts, users, lists, statusFilter, setSta
     try {
       const result = await api<{ updated: number }>("/api/dialer/leads", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: selectedIds, action: "unarchive" }) });
       setSelectedIds([]);
+      setStatusFilter("all");
       await onRefresh();
       notifyDialerSync();
       onNotify?.(`${result.updated} lead${result.updated === 1 ? "" : "s"} restored to main lead list`);

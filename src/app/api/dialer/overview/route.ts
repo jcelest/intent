@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireDialerSession } from "@/lib/dialer-auth";
+import { normalizeDialerAnalyticsDate } from "@/lib/dialer-analytics";
 import { CONVERSATION_DISPOSITIONS } from "@/lib/dialer-outcomes";
 import { sql } from "@/lib/db";
 
@@ -12,7 +13,9 @@ export async function GET(request: Request) {
   if (auth.response || !auth.user) return auth.response;
   const owner = auth.user.role === "owner";
   const userId = auth.user.id;
-  const compact = new URL(request.url).searchParams.get("compact") === "true";
+  const requestUrl = new URL(request.url);
+  const compact = requestUrl.searchParams.get("compact") === "true";
+  const analyticsDate = normalizeDialerAnalyticsDate(requestUrl.searchParams.get("date"));
 
   const counts = owner
     ? await sql`
@@ -53,30 +56,31 @@ export async function GET(request: Request) {
   const metrics = owner
     ? await sql`
         SELECT
-          COUNT(*) FILTER (WHERE started_at >= CURRENT_DATE)::int AS calls_today,
-          COUNT(*) FILTER (WHERE started_at >= CURRENT_DATE AND disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS conversations_today,
-          COUNT(DISTINCT lead_id) FILTER (WHERE started_at >= CURRENT_DATE AND disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS contacts_today,
-          COUNT(*) FILTER (WHERE started_at >= CURRENT_DATE AND disposition = 'appointment')::int AS meetings_today,
-          COUNT(*) FILTER (WHERE started_at >= CURRENT_DATE AND disposition = 'callback')::int AS callbacks_today,
-          COALESCE(SUM(duration_seconds) FILTER (WHERE started_at >= CURRENT_DATE), 0)::int AS talk_seconds_today,
-          COUNT(*) FILTER (WHERE started_at >= DATE_TRUNC('week', CURRENT_DATE))::int AS calls_week
+          COUNT(*) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date)::int AS calls_today,
+          COUNT(*) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date AND disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS conversations_today,
+          COUNT(DISTINCT lead_id) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date AND disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS contacts_today,
+          COUNT(*) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date AND disposition = 'appointment')::int AS meetings_today,
+          COUNT(*) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date AND disposition = 'callback')::int AS callbacks_today,
+          COALESCE(SUM(duration_seconds) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date), 0)::int AS talk_seconds_today,
+          COUNT(*) FILTER (WHERE DATE_TRUNC('week', started_at AT TIME ZONE 'America/New_York')::date = DATE_TRUNC('week', ${analyticsDate}::date)::date)::int AS calls_week
         FROM dialer_calls
       `
     : await sql`
         SELECT
-          COUNT(*) FILTER (WHERE started_at >= CURRENT_DATE)::int AS calls_today,
-          COUNT(*) FILTER (WHERE started_at >= CURRENT_DATE AND disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS conversations_today,
-          COUNT(DISTINCT lead_id) FILTER (WHERE started_at >= CURRENT_DATE AND disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS contacts_today,
-          COUNT(*) FILTER (WHERE started_at >= CURRENT_DATE AND disposition = 'appointment')::int AS meetings_today,
-          COUNT(*) FILTER (WHERE started_at >= CURRENT_DATE AND disposition = 'callback')::int AS callbacks_today,
-          COALESCE(SUM(duration_seconds) FILTER (WHERE started_at >= CURRENT_DATE), 0)::int AS talk_seconds_today,
-          COUNT(*) FILTER (WHERE started_at >= DATE_TRUNC('week', CURRENT_DATE))::int AS calls_week
+          COUNT(*) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date)::int AS calls_today,
+          COUNT(*) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date AND disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS conversations_today,
+          COUNT(DISTINCT lead_id) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date AND disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS contacts_today,
+          COUNT(*) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date AND disposition = 'appointment')::int AS meetings_today,
+          COUNT(*) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date AND disposition = 'callback')::int AS callbacks_today,
+          COALESCE(SUM(duration_seconds) FILTER (WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date), 0)::int AS talk_seconds_today,
+          COUNT(*) FILTER (WHERE DATE_TRUNC('week', started_at AT TIME ZONE 'America/New_York')::date = DATE_TRUNC('week', ${analyticsDate}::date)::date)::int AS calls_week
         FROM dialer_calls WHERE user_id = ${userId}
       `;
 
   if (compact) {
     return NextResponse.json({
       user: auth.user,
+      analyticsDate,
       counts: counts[0] || {},
       metrics: metrics[0] || {},
     }, {
@@ -90,6 +94,7 @@ export async function GET(request: Request) {
         FROM dialer_calls c
         LEFT JOIN dialer_users u ON u.id = c.user_id
         LEFT JOIN dialer_leads l ON l.id = c.lead_id
+        WHERE (c.started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date
         ORDER BY c.started_at DESC LIMIT 12
       `
     : await sql`
@@ -98,6 +103,7 @@ export async function GET(request: Request) {
         LEFT JOIN dialer_users u ON u.id = c.user_id
         LEFT JOIN dialer_leads l ON l.id = c.lead_id
         WHERE c.user_id = ${userId}
+          AND (c.started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date
         ORDER BY c.started_at DESC LIMIT 12
       `;
 
@@ -114,7 +120,8 @@ export async function GET(request: Request) {
           WHERE lead_id = c.lead_id AND status = 'open'
           ORDER BY due_at ASC NULLS LAST, created_at DESC LIMIT 1
         ) task ON TRUE
-        WHERE c.started_at >= CURRENT_DATE AND c.disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[])
+        WHERE (c.started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date
+          AND c.disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[])
         ORDER BY c.started_at DESC LIMIT 50
       `
     : await sql`
@@ -129,7 +136,8 @@ export async function GET(request: Request) {
           WHERE lead_id = c.lead_id AND status = 'open'
           ORDER BY due_at ASC NULLS LAST, created_at DESC LIMIT 1
         ) task ON TRUE
-        WHERE c.user_id = ${userId} AND c.started_at >= CURRENT_DATE
+        WHERE c.user_id = ${userId}
+          AND (c.started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date
           AND c.disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[])
         ORDER BY c.started_at DESC LIMIT 50
       `;
@@ -137,12 +145,13 @@ export async function GET(request: Request) {
   const outcomeBreakdown = owner
     ? await sql`
         SELECT COALESCE(disposition, status, 'unknown') AS outcome, COUNT(*)::int AS count
-        FROM dialer_calls WHERE started_at >= CURRENT_DATE
+        FROM dialer_calls WHERE (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date
         GROUP BY COALESCE(disposition, status, 'unknown') ORDER BY count DESC
       `
     : await sql`
         SELECT COALESCE(disposition, status, 'unknown') AS outcome, COUNT(*)::int AS count
-        FROM dialer_calls WHERE user_id = ${userId} AND started_at >= CURRENT_DATE
+        FROM dialer_calls WHERE user_id = ${userId}
+          AND (started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date
         GROUP BY COALESCE(disposition, status, 'unknown') ORDER BY count DESC
       `;
 
@@ -166,9 +175,9 @@ export async function GET(request: Request) {
 
   const repStats = await sql`
     SELECT u.id, u.display_name, u.role,
-      COUNT(c.id) FILTER (WHERE c.started_at >= CURRENT_DATE)::int AS calls_today,
-      COUNT(c.id) FILTER (WHERE c.started_at >= CURRENT_DATE AND c.disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS connected_today,
-      COALESCE(SUM(c.duration_seconds) FILTER (WHERE c.started_at >= CURRENT_DATE), 0)::int AS talk_seconds_today
+      COUNT(c.id) FILTER (WHERE (c.started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date)::int AS calls_today,
+      COUNT(c.id) FILTER (WHERE (c.started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date AND c.disposition = ANY(${CONVERSATION_DISPOSITIONS}::text[]))::int AS connected_today,
+      COALESCE(SUM(c.duration_seconds) FILTER (WHERE (c.started_at AT TIME ZONE 'America/New_York')::date = ${analyticsDate}::date), 0)::int AS talk_seconds_today
     FROM dialer_users u
     LEFT JOIN dialer_calls c ON c.user_id = u.id
     WHERE u.active = TRUE
@@ -195,6 +204,7 @@ export async function GET(request: Request) {
 
   return NextResponse.json({
     user: auth.user,
+    analyticsDate,
     counts: counts[0] || {},
     metrics: metrics[0] || {},
     recentCalls,
