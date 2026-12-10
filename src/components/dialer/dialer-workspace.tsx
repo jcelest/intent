@@ -934,7 +934,7 @@ export function DialerWorkspace() {
         body: JSON.stringify({
           action: "next",
           excludeLeadId: excludeLeadId || null,
-          assignee: assigneeFilter,
+          assignee: assigneeFilter === "all" ? "me" : assigneeFilter,
         }),
       });
       if (!result.lead) {
@@ -1173,7 +1173,7 @@ export function DialerWorkspace() {
           notes: callNotes,
           callbackAt: callbackAt || null,
           reserveNext,
-          assignee: assigneeFilter,
+          assignee: assigneeFilter === "all" ? "me" : assigneeFilter,
         }),
       });
       setToast("Outcome saved");

@@ -30,3 +30,12 @@ test("call history omits the wide lead metadata document", async () => {
   assert.doesNotMatch(source, /\bl\.metadata\s*,/);
   assert.match(source, /AS business_owner/);
 });
+
+test("automatic dialing defaults to the signed-in user's assignments", async () => {
+  const queueSource = await readSource("../src/lib/dialer-queue.ts");
+  const workspaceSource = await readSource("../src/components/dialer/dialer-workspace.tsx");
+
+  assert.match(queueSource, /input\.assignee \|\| "me"/);
+  assert.match(queueSource, /assignee.*=.*'me'.*assigned_user_id = \$\{input\.userId\}/s);
+  assert.match(workspaceSource, /assigneeFilter === "all" \? "me" : assigneeFilter/);
+});
