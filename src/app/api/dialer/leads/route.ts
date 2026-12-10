@@ -121,14 +121,19 @@ export async function GET(request: Request) {
     WHERE COALESCE(l.archived, FALSE) = ${showArchived}
       AND (${normalizedStatus}::text IS NULL OR l.status = ${normalizedStatus})
       AND (${search} = '' OR CONCAT_WS(' ', l.first_name, l.last_name, l.company, l.phone_e164, l.email, l.city, l.state) ILIKE ${searchTerm})
-      AND (${assignee} = 'all' OR (${assignee} = 'unassigned' AND l.assigned_user_id IS NULL) OR l.assigned_user_id::text = ${assignee})
+      AND (
+        ${assignee} = 'all'
+        OR (${assignee} = 'me' AND l.assigned_user_id = ${auth.user.id})
+        OR (${assignee} = 'unassigned' AND l.assigned_user_id IS NULL)
+        OR l.assigned_user_id::text = ${assignee}
+      )
       AND (${listId}::text IS NULL OR EXISTS (
         SELECT 1 FROM dialer_list_members lm WHERE lm.lead_id = l.id AND lm.list_id::text = ${listId}
       ))
       AND (${auth.user.role} = 'owner' OR l.assigned_user_id = ${auth.user.id} OR l.assigned_user_id IS NULL)
     ORDER BY
       CASE WHEN l.next_call_at IS NOT NULL AND l.next_call_at <= CURRENT_TIMESTAMP THEN 0 ELSE 1 END,
-      l.priority DESC, l.created_at DESC
+      l.priority DESC, l.updated_at DESC, l.created_at DESC
     LIMIT ${limit + 1}
     OFFSET ${offset}
   `;

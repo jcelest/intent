@@ -22,3 +22,17 @@ test("the requested page size is configurable", () => {
 test("additional pages use an explicit offset", () => {
   assert.equal(dialerLeadListUrl("all", 250, 250), "/api/dialer/leads?limit=250&offset=250");
 });
+
+test("assigned-to-me pagination is applied by the API", () => {
+  assert.equal(
+    dialerLeadListUrl("archived", 250, 500, "me"),
+    "/api/dialer/leads?limit=250&offset=500&status=archived&assignee=me",
+  );
+});
+
+test("the all-leads view does not add an assignee parameter", () => {
+  assert.equal(
+    dialerLeadListUrl("all", 250, 0, "all"),
+    "/api/dialer/leads?limit=250",
+  );
+});

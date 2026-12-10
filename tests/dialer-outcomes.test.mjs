@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CONVERSATION_DISPOSITIONS,
   automaticDispositionForTwilioStatus,
   isAutomaticDialerDisposition,
 } from "../src/lib/dialer-outcomes.ts";
+
+test("includes every answered-call outcome in conversations", () => {
+  assert.deepEqual(CONVERSATION_DISPOSITIONS, [
+    "contacted",
+    "interested",
+    "callback",
+    "appointment",
+    "converted",
+    "not_interested",
+  ]);
+});
 
 test("maps terminal non-answer statuses to automatic dispositions", () => {
   assert.equal(automaticDispositionForTwilioStatus("busy"), "busy");

@@ -16,6 +16,7 @@ export async function POST(request: Request) {
     notes?: string;
     callbackAt?: string | null;
     reserveNext?: boolean;
+    assignee?: string | null;
   };
   if (!body.leadId || !body.disposition || !DISPOSITIONS.includes(body.disposition as Disposition)) {
     return NextResponse.json({ error: "Lead and valid disposition are required." }, { status: 400 });
@@ -89,7 +90,12 @@ export async function POST(request: Request) {
   });
   await releaseLeadReservation({ userId: auth.user.id, leadId: body.leadId });
   const nextLead = body.reserveNext
-    ? await reserveNextLead({ userId: auth.user.id, role: auth.user.role, excludeLeadId: body.leadId })
+    ? await reserveNextLead({
+        userId: auth.user.id,
+        role: auth.user.role,
+        excludeLeadId: body.leadId,
+        assignee: body.assignee,
+      })
     : null;
   return NextResponse.json({ success: true, status, nextLead });
 }

@@ -12,6 +12,7 @@ export async function POST(request: Request) {
     action?: "next" | "claim" | "heartbeat" | "release";
     leadId?: string;
     excludeLeadId?: string | null;
+    assignee?: string | null;
   };
 
   if (body.action === "next") {
@@ -19,6 +20,7 @@ export async function POST(request: Request) {
       userId: auth.user.id,
       role: auth.user.role,
       excludeLeadId: body.excludeLeadId,
+      assignee: body.assignee,
     });
     return NextResponse.json({ lead });
   }

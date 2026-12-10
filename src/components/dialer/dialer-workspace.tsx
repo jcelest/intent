@@ -470,7 +470,7 @@ export function DialerWorkspace() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [assigneeFilter, setAssigneeFilter] = useState("all");
+  const [assigneeFilter, setAssigneeFilter] = useState("me");
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<{ type: "single"; id: string; name: string } | { type: "bulk"; count: number } | null>(null);
@@ -511,7 +511,12 @@ export function DialerWorkspace() {
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const pausedForBackgroundRef = useRef(false);
   const placeCallRef = useRef<(lead: Row) => Promise<void>>(async () => undefined);
-  const leadsRequestUrl = dialerLeadListUrl(statusFilter);
+  const leadsRequestUrl = dialerLeadListUrl(
+    statusFilter,
+    DIALER_LEAD_PAGE_SIZE,
+    0,
+    assigneeFilter,
+  );
 
   const refresh = useCallback(async () => {
     setError("");
@@ -601,7 +606,12 @@ export function DialerWorkspace() {
     setLoadingMoreLeads(true);
     try {
       const next = await api<LeadPageResponse>(
-        dialerLeadListUrl(statusFilter, DIALER_LEAD_PAGE_SIZE, leads.length),
+        dialerLeadListUrl(
+          statusFilter,
+          DIALER_LEAD_PAGE_SIZE,
+          leads.length,
+          assigneeFilter,
+        ),
       );
       setLeads((current) => {
         const knownIds = new Set(current.map((lead) => text(lead, "id")));
@@ -613,7 +623,7 @@ export function DialerWorkspace() {
     } finally {
       setLoadingMoreLeads(false);
     }
-  }, [leadHasMore, leads.length, loadingMoreLeads, statusFilter]);
+  }, [assigneeFilter, leadHasMore, leads.length, loadingMoreLeads, statusFilter]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
@@ -921,7 +931,11 @@ export function DialerWorkspace() {
     try {
       const result = await api<{ lead: Row | null }>("/api/dialer/queue", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "next", excludeLeadId: excludeLeadId || null }),
+        body: JSON.stringify({
+          action: "next",
+          excludeLeadId: excludeLeadId || null,
+          assignee: assigneeFilter,
+        }),
       });
       if (!result.lead) {
         dialSessionStateRef.current = "paused";
@@ -939,7 +953,7 @@ export function DialerWorkspace() {
       setAutoDial(false);
       setToast(cause instanceof Error ? cause.message : "Unable to reserve the next lead.");
     }
-  }, []);
+  }, [assigneeFilter]);
 
   const reconcileAutomaticOutcome = useCallback(async (callId: string) => {
     const automaticOutcomes = new Set(["no_answer", "busy", "failed"]);
@@ -1152,7 +1166,15 @@ export function DialerWorkspace() {
       const reserveNext = dialSessionStateRef.current === "running" && autoDialRef.current;
       const result = await api<{ nextLead: Row | null }>("/api/dialer/disposition", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ leadId: text(activeLead, "id"), callId: activeCallId, disposition, notes: callNotes, callbackAt: callbackAt || null, reserveNext }),
+        body: JSON.stringify({
+          leadId: text(activeLead, "id"),
+          callId: activeCallId,
+          disposition,
+          notes: callNotes,
+          callbackAt: callbackAt || null,
+          reserveNext,
+          assignee: assigneeFilter,
+        }),
       });
       setToast("Outcome saved");
       activeLeadRef.current = null;

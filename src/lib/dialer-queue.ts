@@ -6,7 +6,9 @@ export async function reserveNextLead(input: {
   userId: string;
   role: string;
   excludeLeadId?: string | null;
+  assignee?: string | null;
 }) {
+  const assignee = input.assignee || "me";
   const rows = await sql`
     WITH candidate AS (
       SELECT l.id
@@ -20,6 +22,12 @@ export async function reserveNextLead(input: {
         AND (l.next_call_at IS NULL OR l.next_call_at <= CURRENT_TIMESTAMP)
         AND (${input.excludeLeadId || null}::uuid IS NULL OR l.id <> ${input.excludeLeadId || null}::uuid)
         AND (${input.role} = 'owner' OR l.assigned_user_id = ${input.userId} OR l.assigned_user_id IS NULL)
+        AND (
+          ${assignee} = 'all'
+          OR (${assignee} = 'me' AND l.assigned_user_id = ${input.userId})
+          OR (${assignee} = 'unassigned' AND l.assigned_user_id IS NULL)
+          OR (${input.role} = 'owner' AND l.assigned_user_id::text = ${assignee})
+        )
         AND (
           l.reserved_by IS NULL
           OR l.reservation_expires_at <= CURRENT_TIMESTAMP

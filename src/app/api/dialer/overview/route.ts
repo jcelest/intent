@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import { requireDialerSession } from "@/lib/dialer-auth";
+import { CONVERSATION_DISPOSITIONS } from "@/lib/dialer-outcomes";
 import { sql } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const CONVERSATION_DISPOSITIONS = ["contacted", "interested", "callback", "appointment", "converted"];
 
 export async function GET(request: Request) {
   const auth = await requireDialerSession(request);
